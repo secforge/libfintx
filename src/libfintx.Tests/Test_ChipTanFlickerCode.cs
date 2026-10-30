@@ -9,6 +9,16 @@ public class Test_ChipTanFlickerCode
     // HHD 1.4: LC 029, start code 8701 1234567, DE1 1234567890, DE2 1,00
     private const string HhdUc = "029" + "87" + "01" + "1234567" + "10" + "1234567890" + "04" + "1,00";
 
+    // Expected renderings from hbci4java's FlickerTest, the implementation this class was ported from. The LC
+    // in front counts bytes, not hex characters.
+    [Theory]
+    [InlineData("0248A0120452019980812345678", "0D85012045201998041234567855")]
+    [InlineData("039870110490631098765432100812345678041,00", "1784011049063F059876543210041234567844312C303019")]
+    public void Render_Matches_HBCI4Java(string challenge, string expected)
+    {
+        Assert.Equal(expected, new FlickerCode(challenge).Render());
+    }
+
     [Fact]
     public void Reads_Code_From_Binary_HHD_UC_Element()
     {

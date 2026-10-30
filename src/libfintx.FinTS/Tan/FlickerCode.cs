@@ -266,7 +266,8 @@ namespace libfintx.FinTS
 
             // Calculate the length and append it at the front
             int len = s.Length;
-            len += 2;
+            len += 2; // the two check digits at the end count as well
+            len /= 2; // LC counts bytes, two hex characters each
             string lc = ToHex(len, 2);
 
             return (lc + s);
@@ -492,7 +493,8 @@ namespace libfintx.FinTS
                         return Encoding.BCD;
                     }
 
-                    if (this.data.Equals("[0-9]{1,}"))
+                    // Digits only -> BCD, anything else -> ASC (hbci4java: data.matches("[0-9]{1,}")).
+                    if (System.Text.RegularExpressions.Regex.IsMatch(this.data, "^[0-9]+$"))
                     {
                         return Encoding.BCD;
                     }
