@@ -258,6 +258,13 @@ public class SwiftTransaction
     public string SVWZ { get; set; }
 
     /// <summary>
+    /// The Verwendungszweck as text: like <see cref="SVWZ"/>, but with a space after a line (?20 … ?29, at most 27
+    /// characters) the bank ended early, where the break is a word break. SVWZ joins every line without one, which
+    /// keeps a word broken across a full line whole.
+    /// </summary>
+    public string SVWZText { get; set; }
+
+    /// <summary>
     /// SEPA attribute Abweichender Auftraggeber
     /// </summary>
     public string ABWA { get; set; }

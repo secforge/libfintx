@@ -333,6 +333,7 @@ public class MT940Parser
 
             string[] elements = swiftData.Split(new char[] { separator });
             string lastDescriptionSubfield = string.Empty;
+            int lastDescriptionLength = MaxPurposeLine;
             foreach (string element in elements)
             {
                 int key = 0;
@@ -370,7 +371,7 @@ public class MT940Parser
                         SWIFTTransaction.Description += value;
                     else
                         SWIFTTransaction.Description += value + " ";
-                    AssignDescriptionSubField(SWIFTTransaction, value, ref lastDescriptionSubfield);
+                    AssignDescriptionSubField(SWIFTTransaction, value, ref lastDescriptionSubfield, ref lastDescriptionLength);
                     SWIFTTransaction.Description = SWIFTTransaction.Description.TrimEnd(' ');
                 }
                 else if (key == 30)
@@ -398,7 +399,7 @@ public class MT940Parser
                 else if ((key >= 60) && (key <= 63))
                 {
                     SWIFTTransaction.Description += value;
-                    AssignDescriptionSubField(SWIFTTransaction, value, ref lastDescriptionSubfield);
+                    AssignDescriptionSubField(SWIFTTransaction, value, ref lastDescriptionSubfield, ref lastDescriptionLength);
                 }
                 else
                 {
@@ -660,7 +661,11 @@ public class MT940Parser
         return true;
     }
 
-    private static void AssignDescriptionSubField(SwiftTransaction transaction, string value, ref string lastSubfield)
+    /// <summary>The longest line of a purpose (?20 … ?29); a shorter one was ended on purpose.</summary>
+    private const int MaxPurposeLine = 27;
+
+    private static void AssignDescriptionSubField(SwiftTransaction transaction, string value, ref string lastSubfield,
+        ref int lastLength)
     {
         string pattern = @"^((?<designator>EREF|KREF|MREF|BREF|RREF|CRED|DEBT|COAM|OAMT|SVWZ|ABWA|ABWE|IBAN|BIC)\+)(?<content>.+)";
         Match result = Regex.Match(value, pattern);
@@ -670,9 +675,20 @@ public class MT940Parser
                 lastSubfield = result.Groups["designator"].Value;
             else
                 lastSubfield = string.Empty;
+            if (lastSubfield == "SVWZ")
+                transaction.SVWZText += result.Groups["content"].Value;
         }
         else if (!string.IsNullOrEmpty(lastSubfield))
+        {
             SetDescriptionSubField(lastSubfield, transaction, value);
+            if (lastSubfield == "SVWZ")
+            {
+                var text = transaction.SVWZText ?? string.Empty;
+                var space = lastLength < MaxPurposeLine && text.Length > 0 && !text.EndsWith(" ") && !value.StartsWith(" ");
+                transaction.SVWZText = text + (space ? " " : string.Empty) + value;
+            }
+        }
+        lastLength = value.Length;
     }
 
     private string _readLineCache = null;
