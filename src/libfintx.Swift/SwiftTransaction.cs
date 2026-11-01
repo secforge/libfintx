@@ -265,6 +265,12 @@ public class SwiftTransaction
     public string SVWZText { get; set; }
 
     /// <summary>
+    /// The free text of :86: (?20 … ?29, ?60 … ?63) with the bank's word breaks, by the same rule as
+    /// <see cref="SVWZText"/>; for records without SEPA designators (account statements, fees).
+    /// </summary>
+    public string DescriptionText { get; set; }
+
+    /// <summary>
     /// SEPA attribute Abweichender Auftraggeber
     /// </summary>
     public string ABWA { get; set; }

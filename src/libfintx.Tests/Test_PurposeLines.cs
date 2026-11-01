@@ -37,5 +37,13 @@ namespace libfintx.Tests
             Assert.Equal("2026-04-03T17.29 Debitk.0 2027-12 Original 54,00 USD 1 Euro=1,15089514 USD Wiederkehrende Zahlung    Zahl.System VISA Debit", tx.SVWZText);
             Assert.Equal("GITHUB, INC.//GITHUB.COM/US/3", tx.ABWA);
         }
+
+        [Fact]
+        public void A_record_without_designators_keeps_its_word_breaks_too()
+        {
+            var tx = Parse("805?00ENTGELTABSCHLUSS?106666?20Abrechnung 31.10.2025?21Information zur Abrechnung?22Entgelte vom 01.10.2025 bis?23 31.10.2025 24,88-?24Kontoführung 1 x 12,00 12,0?250-?26Nutzung DSRZ 1 x 6,00 6,00-?27Lastschrift 23 x 0,18 4,14-");
+            Assert.Equal("Abrechnung 31.10.2025 Information zur Abrechnung Entgelte vom 01.10.2025 bis 31.10.2025 24,88- Kontoführung 1 x 12,00 12,00- Nutzung DSRZ 1 x 6,00 6,00- Lastschrift 23 x 0,18 4,14-", tx.DescriptionText);
+            Assert.Null(tx.SVWZ);
+        }
     }
 }

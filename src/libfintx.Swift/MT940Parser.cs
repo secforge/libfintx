@@ -334,6 +334,7 @@ public class MT940Parser
             string[] elements = swiftData.Split(new char[] { separator });
             string lastDescriptionSubfield = string.Empty;
             int lastDescriptionLength = MaxPurposeLine;
+            int lastTextLength = MaxPurposeLine;
             foreach (string element in elements)
             {
                 int key = 0;
@@ -373,6 +374,7 @@ public class MT940Parser
                         SWIFTTransaction.Description += value + " ";
                     AssignDescriptionSubField(SWIFTTransaction, value, ref lastDescriptionSubfield, ref lastDescriptionLength);
                     SWIFTTransaction.Description = SWIFTTransaction.Description.TrimEnd(' ');
+                    AppendDescriptionText(SWIFTTransaction, value, ref lastTextLength);
                 }
                 else if (key == 30)
                 {
@@ -400,6 +402,7 @@ public class MT940Parser
                 {
                     SWIFTTransaction.Description += value;
                     AssignDescriptionSubField(SWIFTTransaction, value, ref lastDescriptionSubfield, ref lastDescriptionLength);
+                    AppendDescriptionText(SWIFTTransaction, value, ref lastTextLength);
                 }
                 else
                 {
@@ -661,6 +664,25 @@ public class MT940Parser
         return true;
     }
 
+    /// <summary>Adds a free-text line to DescriptionText: a space after a line the bank ended early, none after a full one.</summary>
+    private static void AppendDescriptionText(SwiftTransaction transaction, string value, ref int lastLength)
+    {
+        var text = transaction.DescriptionText ?? string.Empty;
+        transaction.DescriptionText = text + (WordBreak(text, value, lastLength) ? " " : string.Empty) + value;
+        lastLength = value.Length;
+    }
+
+    /// <summary>
+    /// Whether a space belongs between the text so far and the next line: after a line the bank ended early, and after a
+    /// full one that ends with an amount's sign before a capital letter ("6,00-" + "Lastschrift"), as in fee statements.
+    /// </summary>
+    private static bool WordBreak(string text, string next, int lastLength)
+    {
+        if (text.Length == 0 || text.EndsWith(" ") || next.StartsWith(" "))
+            return false;
+        return lastLength < MaxPurposeLine || ((text.EndsWith("-") || text.EndsWith("+")) && char.IsUpper(next[0]));
+    }
+
     /// <summary>The longest line of a purpose (?20 … ?29); a shorter one was ended on purpose.</summary>
     private const int MaxPurposeLine = 27;
 
@@ -684,8 +706,7 @@ public class MT940Parser
             if (lastSubfield == "SVWZ")
             {
                 var text = transaction.SVWZText ?? string.Empty;
-                var space = lastLength < MaxPurposeLine && text.Length > 0 && !text.EndsWith(" ") && !value.StartsWith(" ");
-                transaction.SVWZText = text + (space ? " " : string.Empty) + value;
+                transaction.SVWZText = text + (WordBreak(text, value, lastLength) ? " " : string.Empty) + value;
             }
         }
         lastLength = value.Length;
