@@ -68,12 +68,28 @@ namespace libfintx.FinTS.Data
         public DateTime ValueDate { get; set; }
 
         /// <summary>
-        /// Transaction amount. Positive = credit (refund/payment). Negative = debit (purchase).
+        /// Amount booked on the card account (cols 8-10), in <see cref="Currency"/>. Positive = credit (refund/payment).
+        /// Negative = debit (purchase).
         /// </summary>
         public decimal Amount { get; set; }
 
-        /// <summary>Transaction currency (e.g. "EUR").</summary>
+        /// <summary>Currency of <see cref="Amount"/>, the card account's currency (e.g. "EUR").</summary>
         public string Currency { get; set; } = "EUR";
+
+        /// <summary>Amount in the currency of the purchase, with the same sign as <see cref="Amount"/>.</summary>
+        public decimal OriginalAmount { get; set; }
+
+        /// <summary>Currency of the purchase (e.g. "USD"); equals <see cref="Currency"/> for a purchase in EUR.</summary>
+        public string OriginalCurrency { get; set; } = "EUR";
+
+        /// <summary>Exchange rate the bank applied (1 for EUR), when stated.</summary>
+        public decimal? ExchangeRate { get; set; }
+
+        /// <summary>Further text after the merchant (col 12), e.g. "10,00 USD, EURO-KURS  1,174601".</summary>
+        public string Description { get; set; }
+
+        /// <summary>Fee note in the last column, e.g. "inkl. 1,00% Einsatz Fremdw. EUR 0,09-".</summary>
+        public string FeeText { get; set; }
 
         /// <summary>Merchant / counterparty name (col 11 of the transaction DEG).</summary>
         public string MerchantName { get; set; }

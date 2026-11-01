@@ -189,11 +189,17 @@ namespace libfintx.FinTS
         ///   1  = booking date (YYYYMMDD)
         ///   2  = value date   (YYYYMMDD)
         ///   3  = empty
-        ///   4  = amount (German decimal, e.g. "29,6")
-        ///   5  = currency
+        ///   4  = original amount (German decimal, e.g. "29,6"), in the currency of the purchase
+        ///   5  = original currency
         ///   6  = direction ("D"=debit / "C"=credit)
+        ///   7  = exchange rate (1 for EUR)
+        ///   8  = booked amount in the card's currency (EUR)
+        ///   9  = booked currency
+        ///   10 = booked direction
         ///   11 = merchant / description text
+        ///   12 = further text (for a foreign purchase: "10,00 USD, EURO-KURS  1,174601")
         ///   22 = transaction reference ID
+        ///   last, after the statement date = fee text ("inkl. 1,00% Einsatz Fremdw. EUR 0,09-")
         /// </summary>
         private static List<CreditCardTransaction> ParseTransactionDegs(List<string> degs)
         {
@@ -207,7 +213,10 @@ namespace libfintx.FinTS
             return result;
         }
 
-        private static CreditCardTransaction TryParseTxDeg(string deg)
+        /// <summary>One transaction record of a DIKKU response (a "+"-separated field), or null if it cannot be read.</summary>
+        public static CreditCardTransaction ParseCardTransaction(string record) => TryParseTxDeg(record);
+
+        internal static CreditCardTransaction TryParseTxDeg(string deg)
         {
             var cols = SplitOnUnescapedDelimiter(deg, ':');
             if (cols.Count < 7)
@@ -229,8 +238,25 @@ namespace libfintx.FinTS
             if (direction == "D")
                 amount = -amount;
 
+            // The amount that hits the card account: columns 8-10. A purchase in a foreign currency has its original
+            // amount in 4-6, which is not what the account is charged.
+            decimal originalAmount = amount;
+            string originalCurrency = string.IsNullOrEmpty(currency) ? "EUR" : currency;
+            decimal? rate = null;
+            if (cols.Count > 10 && TryParseGermanDecimal(cols[8], out decimal booked))
+            {
+                string bookedDirection = cols[10].Trim();
+                amount = bookedDirection == "D" || (bookedDirection == "" && direction == "D") ? -booked : booked;
+                string bookedCurrency = Unescape(cols[9]).Trim();
+                currency = string.IsNullOrEmpty(bookedCurrency) ? "EUR" : bookedCurrency;
+                if (TryParseGermanDecimal(cols[7], out decimal r))
+                    rate = r;
+            }
+
             string merchant = cols.Count > 11 ? Unescape(cols[11]).Trim() : "";
+            string description = cols.Count > 12 ? Unescape(cols[12]).Trim() : "";
             string txId = cols.Count > 22 ? Unescape(cols[22]).Trim() : "";
+            string fee = cols.Count > 25 ? Unescape(cols[cols.Count - 1]).Trim() : "";
 
             return new CreditCardTransaction
             {
@@ -238,7 +264,12 @@ namespace libfintx.FinTS
                 ValueDate = valueDate,
                 Amount = amount,
                 Currency = string.IsNullOrEmpty(currency) ? "EUR" : currency,
+                OriginalAmount = originalAmount,
+                OriginalCurrency = originalCurrency,
+                ExchangeRate = rate,
                 MerchantName = string.IsNullOrEmpty(merchant) ? null : merchant,
+                Description = string.IsNullOrEmpty(description) ? null : description,
+                FeeText = string.IsNullOrEmpty(fee) ? null : fee,
                 TransactionId = string.IsNullOrEmpty(txId) ? null : txId,
             };
         }
