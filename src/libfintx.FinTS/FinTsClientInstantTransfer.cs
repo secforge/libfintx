@@ -6,19 +6,26 @@ using libfintx.FinTS.Data;
 
 namespace libfintx.FinTS
 {
-    /// <summary>Outcome of an instant transfer: the bank's answer, the name check (if any), and whether the person stopped.</summary>
+    /// <summary>Outcome of an instant transfer: the bank's answer, the name check (if any), and how it ended.</summary>
     public sealed class InstantTransferOutcome
     {
         public HBCIDialogResult Result { get; }
         public VopResult? Verification { get; }
         /// <summary>The person declined after seeing the name check; no order was authorised.</summary>
         public bool Declined { get; }
+        /// <summary>The bank executed the order without a TAN (3076 / 0020 on the order message, VOP E.8.1 point 2).</summary>
+        public bool ExecutedWithoutTan { get; }
+        /// <summary>The name check did not finish (no VOP-ID after polling): nothing was authorised.</summary>
+        public bool VerificationIncomplete { get; }
 
-        public InstantTransferOutcome(HBCIDialogResult result, VopResult? verification, bool declined)
+        public InstantTransferOutcome(HBCIDialogResult result, VopResult? verification, bool declined,
+            bool executedWithoutTan = false, bool verificationIncomplete = false)
         {
             Result = result;
             Verification = verification;
             Declined = declined;
+            ExecutedWithoutTan = executedWithoutTan;
+            VerificationIncomplete = verificationIncomplete;
         }
     }
 
@@ -31,6 +38,9 @@ namespace libfintx.FinTS
         /// </summary>
         public static bool ConsentRequired(System.Collections.Generic.IReadOnlyCollection<string> codes, bool challengeSent) =>
             codes.Contains("3945") || (!codes.Contains("3091") && !challengeSent);
+
+        /// <summary>Set once a message carrying the order (HKIPZ) has been handed over: from then on it may be executed.</summary>
+        public bool InstantOrderSubmitted { get; internal set; }
 
         /// <summary>Most HKVPP polls for one result; the bank tells how long to wait in between.</summary>
         private const int MaxVopPolls = 20;
@@ -51,6 +61,7 @@ namespace libfintx.FinTS
             Func<VopResult, bool, Task<bool>> onVerification, string receiverName, string receiverIban, string receiverBic,
             decimal amount, string purpose, string hirms)
         {
+            InstantOrderSubmitted = false;
             var result = await InitializeConnection();
             if (result.HasError)
                 return new InstantTransferOutcome(result, null, false);
@@ -62,21 +73,28 @@ namespace libfintx.FinTS
             if (!string.IsNullOrEmpty(hirms))
                 HIRMS = hirms;
 
+            // One pain.001 for the whole conversation: the confirmation must resend exactly the checked order.
+            var xml = HKIPZ.CreatePain(this, receiverName, receiverIban, receiverBic, amount, purpose);
             var parameters = VopParameters.FromBpd(BPD?.Raw);
             var check = parameters != null && parameters.Requires("HKIPZ") ? VopStep.Check(parameters.ReportDescriptor) : VopStep.None;
 
-            var raw = await HKIPZ.Init_HKIPZ(this, receiverName, receiverIban, receiverBic, amount, purpose, check);
+            var raw = await HKIPZ.Init_HKIPZ(this, xml, check);
             result = new HBCIDialogResult(Parse_BankCode(raw), raw);
             if (result.HasError)
                 return new InstantTransferOutcome(result, VopResult.Parse(raw), false);
+            if (ExecutedWithoutTan(result))
+                return new InstantTransferOutcome(result, VopResult.Parse(raw), false, executedWithoutTan: true);
 
             VopResult? verification = null;
-            if (check != VopStep.None)
+            // Without an HIVPP the bank processed the order as if no HKVPP had been sent (VOP C.10.7.1.1): TAN as usual.
+            if (check != VopStep.None && VopResult.Parse(raw) is { } first)
             {
-                verification = VopResult.Parse(raw);
+                verification = first;
+                var polled = false;
                 var polls = 0;
-                while (verification != null && verification.VopId == null && verification.PollingId != null && polls++ < MaxVopPolls)
+                while (verification.VopId == null && verification.PollingId != null && polls++ < MaxVopPolls)
                 {
+                    polled = true;
                     await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, verification.WaitSeconds ?? 2)));
                     raw = await HKIPZ.Init_HKVPP_Poll(this, parameters!.ReportDescriptor, verification.PollingId);
                     result = new HBCIDialogResult(Parse_BankCode(raw), raw);
@@ -84,25 +102,36 @@ namespace libfintx.FinTS
                         return new InstantTransferOutcome(result, VopResult.Parse(raw) ?? verification, false);
                     verification = VopResult.Parse(raw) ?? verification;
                 }
-                if (verification == null || verification.VopId == null)
-                    return new InstantTransferOutcome(result, verification, false);
+                if (verification.VopId == null)
+                    return new InstantTransferOutcome(result, verification, false, verificationIncomplete: true);
 
-                var consentRequired = ConsentRequired(result.Messages.Select(m => m.Code).ToList(), result.IsSCARequired);
-                if (!await onVerification(verification, consentRequired))
+                var codes = result.Messages.Select(m => m.Code).ToList();
+                // After polling the challenge of the first message is gone: the order goes again with HKVPA (E.8.1 point 5).
+                var resend = polled || ConsentRequired(codes, result.IsSCARequired);
+                var ask = ConsentRequired(codes, result.IsSCARequired) || (polled && verification.Match != VopMatch.Match);
+                if (!await onVerification(verification, ask))
                     return new InstantTransferOutcome(result, verification, true);
 
-                if (consentRequired)
+                if (resend)
                 {
-                    raw = await HKIPZ.Init_HKIPZ(this, receiverName, receiverIban, receiverBic, amount, purpose,
-                        VopStep.Confirm(verification.VopId));
+                    raw = await HKIPZ.Init_HKIPZ(this, xml, VopStep.Confirm(verification.VopId));
                     result = new HBCIDialogResult(Parse_BankCode(raw), raw);
                     if (result.HasError)
                         return new InstantTransferOutcome(result, verification, false);
+                    if (ExecutedWithoutTan(result))
+                        return new InstantTransferOutcome(result, verification, false, executedWithoutTan: true);
                 }
             }
 
             result = await ProcessSCA(result, tanDialog);
             return new InstantTransferOutcome(result, verification, false);
         }
+
+        /// <summary>
+        /// The order message's answer says the order was executed without a challenge: 3076 (no SCA needed) or 0020
+        /// without a TAN request (VOP E.8.1 point 2).
+        /// </summary>
+        public static bool ExecutedWithoutTan(HBCIDialogResult result) =>
+            !result.IsSCARequired && result.Messages.Any(m => m.Code == "3076" || m.Code == "0020");
     }
 }

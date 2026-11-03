@@ -190,4 +190,48 @@ public class Test_InstantTransferVop
     {
         Assert.Equal(consent, FinTsClient.ConsentRequired(codes, challengeSent));
     }
+
+    [Fact]
+    public void Confirmation_resends_exactly_the_checked_pain_message()
+    {
+        var client = Client();
+        var xml = HKIPZ.CreatePain(client, "ServiceKontor", "DE89370400440532013000", "", 17.85m, "RE 27910/2026");
+        System.Threading.Thread.Sleep(5);   // a rebuilt message would carry a new MsgId/CreDtTm
+
+        var check = Helper.SplitSegments(HKIPZ.Build(client, xml, VopStep.Check(Pain002))).ElementAt(1);
+        var confirm = Helper.SplitSegments(HKIPZ.Build(client, xml, VopStep.Confirm("VOP-01"))).ElementAt(1);
+
+        Assert.Equal(check, confirm);
+    }
+
+    [Theory]
+    [InlineData("COBADEFF")]
+    [InlineData("COBADEFFXXX")]
+    [InlineData("")]
+    public void A_BIC_or_none_is_accepted(string bic)
+    {
+        HKIPZ.CreatePain(Client(), "X", "DE89370400440532013000", bic, 1m, "Y");
+    }
+
+    [Theory]
+    [InlineData("COBADEFF</BIC></FinInstnId></CdtrAgt>")]
+    [InlineData("cobadeff")]
+    [InlineData("COBADEF")]
+    public void Anything_but_a_BIC_is_refused_before_it_reaches_the_XML(string bic)
+    {
+        Assert.Throws<ArgumentException>(() => HKIPZ.CreatePain(Client(), "X", "DE89370400440532013000", bic, 1m, "Y"));
+    }
+
+    private static HBCIDialogResult Answer(params string[] codes) =>
+        new HBCIDialogResult(codes.Select(c => new HBCIBankMessage(c, "")), "");
+
+    [Fact]
+    public void Execution_without_TAN_is_recognised_only_without_a_challenge()
+    {
+        Assert.True(FinTsClient.ExecutedWithoutTan(Answer("3091", "3076", "0020")));
+        Assert.True(FinTsClient.ExecutedWithoutTan(Answer("0010", "0020")));
+        Assert.False(FinTsClient.ExecutedWithoutTan(Answer("3091", "0030")));      // match: TAN still needed
+        Assert.False(FinTsClient.ExecutedWithoutTan(Answer("0020", "0030")));      // a challenge comes first
+        Assert.False(FinTsClient.ExecutedWithoutTan(Answer("3945", "3090")));
+    }
 }

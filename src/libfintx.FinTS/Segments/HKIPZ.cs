@@ -19,9 +19,35 @@ namespace libfintx.FinTS
     {
         private const string Pain001 = "urn:iso:std:iso:20022:tech:xsd:pain.001.001.03";
 
+        /// <summary>A payee BIC: 8 or 11 characters (bank, country, location, branch); empty means IBAN only.</summary>
+        private static readonly System.Text.RegularExpressions.Regex Bic =
+            new System.Text.RegularExpressions.Regex("^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$");
+
+        /// <summary>
+        /// The pain.001 of the order, built once: the confirmation (HKVPA) must send exactly the message that was checked
+        /// ("Die ursprüngliche pain-Nachricht muss dabei erneut eingereicht werden", VOP C.10.7.1.2).
+        /// </summary>
+        public static string CreatePain(FinTsClient client, string receiverName, string receiverIban, string receiverBic,
+            decimal amount, string purpose)
+        {
+            // The BIC goes into the XML as it is: anything but a BIC is refused rather than escaped.
+            if (!string.IsNullOrEmpty(receiverBic) && !Bic.IsMatch(receiverBic))
+                throw new ArgumentException($"Keine gültige BIC: {receiverBic}", nameof(receiverBic));
+            var details = client.ConnectionDetails;
+            var seg = new SEG();
+            var pain = pain00100103.Create(details.AccountHolder, details.Iban, details.Bic, receiverName, receiverIban,
+                receiverBic, amount, purpose, new DateTime(1999, 1, 1));
+            // The pain builder ends the message with the segment terminator; the binary element excludes it.
+            return pain.EndsWith(seg.Terminator, StringComparison.Ordinal) ? pain.Substring(0, pain.Length - 1) : pain;
+        }
+
         /// <summary>The segments of the message, without sending it.</summary>
         public static string Build(FinTsClient client, string receiverName, string receiverIban, string receiverBic,
-            decimal amount, string purpose, VopStep vop)
+            decimal amount, string purpose, VopStep vop) =>
+            Build(client, CreatePain(client, receiverName, receiverIban, receiverBic, amount, purpose), vop);
+
+        /// <summary>The segments of the message for a pain.001 built by <see cref="CreatePain"/>.</summary>
+        public static string Build(FinTsClient client, string xml, VopStep vop)
         {
             var details = client.ConnectionDetails;
             var seg = new SEG();
@@ -47,10 +73,6 @@ namespace libfintx.FinTS
                 client.SEGNUM++;
             }
 
-            var pain = pain00100103.Create(details.AccountHolder, details.Iban, details.Bic, receiverName, receiverIban,
-                receiverBic, amount, purpose, new DateTime(1999, 1, 1));
-            // The pain builder ends the message with the segment terminator; the binary length excludes it.
-            var xml = pain.EndsWith(seg.Terminator, StringComparison.Ordinal) ? pain.Substring(0, pain.Length - 1) : pain;
             segments.Append(seg.toSEG(new SEG_DATA
             {
                 Header = "HKIPZ", Num = client.SEGNUM, Version = 1, RefNum = 0,
@@ -78,11 +100,13 @@ namespace libfintx.FinTS
             }) + seg.Terminator;
         }
 
-        public static async Task<string> Init_HKIPZ(FinTsClient client, string receiverName, string receiverIban,
-            string receiverBic, decimal amount, string purpose, VopStep vop)
+        public static async Task<string> Init_HKIPZ(FinTsClient client, string xml, VopStep vop)
         {
             client.Logger.LogInformation("Starting job HKIPZ: Instant transfer");
-            return await SendAsync(client, Build(client, receiverName, receiverIban, receiverBic, amount, purpose, vop));
+            var segments = Build(client, xml, vop);
+            // From here on the bank may execute the order (even without a TAN, VOP E.8.1 point 2).
+            client.InstantOrderSubmitted = true;
+            return await SendAsync(client, segments);
         }
 
         public static async Task<string> Init_HKVPP_Poll(FinTsClient client, string reportDescriptor, string pollingId)
