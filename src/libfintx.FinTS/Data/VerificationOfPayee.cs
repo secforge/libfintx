@@ -164,7 +164,8 @@ namespace libfintx.FinTS.Data
             foreach (var segment in ParseFlat(message))
             {
                 if (segment.Count > 1 && segment[0].Count > 0 && segment[0][0] == "HNVSD" && segment[1].Count > 0)
-                    result.AddRange(Parse(segment[1][0]));
+                    // One envelope only: its content is never unpacked again (no recursion on a nested HNVSD).
+                    result.AddRange(ParseFlat(segment[1][0]));
                 else
                     result.Add(segment);
             }

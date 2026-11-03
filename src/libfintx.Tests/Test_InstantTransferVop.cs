@@ -288,4 +288,14 @@ public class Test_InstantTransferVop
         Assert.Equal(VopMatch.NoMatch, r!.Match);
         Assert.Equal("VOP-1", r.VopId);
     }
+
+    [Fact]
+    public void A_nested_envelope_is_not_unpacked_again()
+    {
+        var message = "HNVSD:999:1+@4@HNVS'";
+        for (var i = 0; i < 20_000; i++)
+            message = $"HNVSD:999:1+@{message.Length}@{message}'";
+
+        Assert.Null(VopResult.Parse(message));   // no stack overflow, nothing found
+    }
 }
