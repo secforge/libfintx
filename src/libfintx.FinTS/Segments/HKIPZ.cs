@@ -21,7 +21,25 @@ namespace libfintx.FinTS
 
         /// <summary>A payee BIC: 8 or 11 characters (bank, country, location, branch); empty means IBAN only.</summary>
         private static readonly System.Text.RegularExpressions.Regex Bic =
-            new System.Text.RegularExpressions.Regex("^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$");
+            new System.Text.RegularExpressions.Regex(@"\A[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?\z");
+
+        /// <summary>An IBAN: country, check digits, 11 to 30 letters or digits (the checksum is checked separately).</summary>
+        private static readonly System.Text.RegularExpressions.Regex Iban =
+            new System.Text.RegularExpressions.Regex(@"\A[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\z");
+
+        /// <summary>A well-formed IBAN with a correct mod-97 checksum.</summary>
+        public static bool IsValidIban(string? iban)
+        {
+            if (iban == null || !Iban.IsMatch(iban))
+                return false;
+            var remainder = 0;
+            foreach (var c in iban.Substring(4) + iban.Substring(0, 4))
+            {
+                var value = c <= '9' ? c - '0' : c - 'A' + 10;
+                remainder = value >= 10 ? (remainder * 100 + value) % 97 : (remainder * 10 + value) % 97;
+            }
+            return remainder == 1;
+        }
 
         /// <summary>
         /// The pain.001 of the order, built once: the confirmation (HKVPA) must send exactly the message that was checked
@@ -30,9 +48,11 @@ namespace libfintx.FinTS
         public static string CreatePain(FinTsClient client, string receiverName, string receiverIban, string receiverBic,
             decimal amount, string purpose)
         {
-            // The BIC goes into the XML as it is: anything but a BIC is refused rather than escaped.
+            // IBAN and BIC go into the XML as they are: anything else is refused rather than escaped.
+            if (!IsValidIban(receiverIban))
+                throw new ArgumentException("Keine gültige Empfänger-IBAN.", nameof(receiverIban));
             if (!string.IsNullOrEmpty(receiverBic) && !Bic.IsMatch(receiverBic))
-                throw new ArgumentException($"Keine gültige BIC: {receiverBic}", nameof(receiverBic));
+                throw new ArgumentException("Keine gültige BIC.", nameof(receiverBic));
             var details = client.ConnectionDetails;
             var seg = new SEG();
             var pain = pain00100103.Create(details.AccountHolder, details.Iban, details.Bic, receiverName, receiverIban,

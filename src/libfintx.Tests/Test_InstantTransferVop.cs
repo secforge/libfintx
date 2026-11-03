@@ -217,6 +217,7 @@ public class Test_InstantTransferVop
     [InlineData("COBADEFF</BIC></FinInstnId></CdtrAgt>")]
     [InlineData("cobadeff")]
     [InlineData("COBADEF")]
+    [InlineData("COBADEFF\n")]
     public void Anything_but_a_BIC_is_refused_before_it_reaches_the_XML(string bic)
     {
         Assert.Throws<ArgumentException>(() => HKIPZ.CreatePain(Client(), "X", "DE89370400440532013000", bic, 1m, "Y"));
@@ -233,5 +234,16 @@ public class Test_InstantTransferVop
         Assert.False(FinTsClient.ExecutedWithoutTan(Answer("3091", "0030")));      // match: TAN still needed
         Assert.False(FinTsClient.ExecutedWithoutTan(Answer("0020", "0030")));      // a challenge comes first
         Assert.False(FinTsClient.ExecutedWithoutTan(Answer("3945", "3090")));
+    }
+
+    [Theory]
+    [InlineData("DE89370400440532013000</IBAN></Id>")]
+    [InlineData("DE89370400440532013000\n")]
+    [InlineData("DE89370400440532013001")]   // checksum
+    [InlineData("de89370400440532013000")]
+    [InlineData("")]
+    public void Anything_but_a_valid_IBAN_is_refused_before_it_reaches_the_XML(string iban)
+    {
+        Assert.Throws<ArgumentException>(() => HKIPZ.CreatePain(Client(), "X", iban, "", 1m, "Y"));
     }
 }
