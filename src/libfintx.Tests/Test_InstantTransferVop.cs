@@ -272,4 +272,20 @@ public class Test_InstantTransferVop
         Assert.True(FinTsClient.ConsentRequired(codes, false));
         Assert.False(FinTsClient.ExecutedWithoutTan(Answer(codes)));
     }
+
+    [Fact]
+    public void HIVPP_inside_the_encryption_envelope_is_found()
+    {
+        // Bank answers come wrapped: HNHBK, HNVSK, HNVSD with the segments as one binary element, HNHBS.
+        const string inner = "HIRMG:3:2+3060::Hinweise.'HIRMS:4:2:3+3090::Bitte Ergebnis des Namensabgleichs prüfen'"
+            + "HIVPP:6:1:3+@5@VOP-1+++++DE75590501010210035390::::RVNM+Text'";
+        var message = "HNHBK:1:3+000000000999+300+DIALOG+2'HNVSK:998:3+PIN:2+998+1+2::SYS+1:20261103:195841+2:2:13:@8@00000000:5:1+280:59450010:USER:V:0:0+0'"
+            + $"HNVSD:999:1+@{inner.Length}@{inner}'HNHBS:3:1+2'";
+
+        var r = VopResult.Parse(message);
+
+        Assert.NotNull(r);
+        Assert.Equal(VopMatch.NoMatch, r!.Match);
+        Assert.Equal("VOP-1", r.VopId);
+    }
 }

@@ -154,7 +154,24 @@ namespace libfintx.FinTS.Data
     /// </summary>
     internal static class FinTsTokens
     {
+        /// <summary>
+        /// The segments of a message; those inside the encryption envelope (HNVSD, whose data element is one binary
+        /// element holding the actual segments) are unpacked in place.
+        /// </summary>
         public static List<List<List<string>>> Parse(string message)
+        {
+            var result = new List<List<List<string>>>();
+            foreach (var segment in ParseFlat(message))
+            {
+                if (segment.Count > 1 && segment[0].Count > 0 && segment[0][0] == "HNVSD" && segment[1].Count > 0)
+                    result.AddRange(Parse(segment[1][0]));
+                else
+                    result.Add(segment);
+            }
+            return result;
+        }
+
+        private static List<List<List<string>>> ParseFlat(string message)
         {
             var segments = new List<List<List<string>>>();
             var segment = new List<List<string>>();
