@@ -229,8 +229,12 @@ public class Test_InstantTransferVop
     [Fact]
     public void Execution_without_TAN_is_recognised_only_without_a_challenge()
     {
+        // VOP E.8.1 point 2: executed directly means 3091 (no HKVPA needed) together with 3076 (no SCA).
         Assert.True(FinTsClient.ExecutedWithoutTan(Answer("3091", "3076", "0020")));
-        Assert.True(FinTsClient.ExecutedWithoutTan(Answer("0010", "0020")));
+        Assert.True(FinTsClient.ExecutedWithoutTan(Answer("3091", "3076")));
+        // Kreissparkasse, 2026-11-03, no match: 3076 on HKTAN only says the step needs no SCA — 3945 voids it.
+        Assert.False(FinTsClient.ExecutedWithoutTan(Answer("3060", "3090", "3945", "3076")));
+        Assert.False(FinTsClient.ExecutedWithoutTan(Answer("0010", "0020")));      // 0020 alone may be the check's
         Assert.False(FinTsClient.ExecutedWithoutTan(Answer("3091", "0030")));      // match: TAN still needed
         Assert.False(FinTsClient.ExecutedWithoutTan(Answer("0020", "0030")));      // a challenge comes first
         Assert.False(FinTsClient.ExecutedWithoutTan(Answer("3945", "3090")));
@@ -245,5 +249,27 @@ public class Test_InstantTransferVop
     public void Anything_but_a_valid_IBAN_is_refused_before_it_reaches_the_XML(string iban)
     {
         Assert.Throws<ArgumentException>(() => HKIPZ.CreatePain(Client(), "X", iban, "", 1m, "Y"));
+    }
+
+    [Fact]
+    public void Kreissparkasse_no_match_answer_is_read_and_asks_for_consent()
+    {
+        // The answer of 2026-11-03 (VOP-ID and IBAN replaced, same lengths and layout).
+        const string answer = "HIRMG:3:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'"
+            + "HIRMS:4:2:3+3090::Bitte Ergebnis des Namensabgleichs prüfen'"
+            + "HIRMS:5:2:5+3945::Freigabe kann nicht erteilt werden+3076::Starke Kundenauthentifizierung nicht notwendig.'"
+            + "HIVPP:6:1:3+@32@5165-11-03-19.58.41.123456784826+++++DE75590501010210035390::::RVNM"
+            + "+Ohne die Beachtung des Ergebnisses der Empfängerüberprüfung könnte der Betrag auf ein Konto gelangen.'"
+            + "HITAN:7:6:5+4++noref+nochallenge'";
+
+        var r = VopResult.Parse(answer);
+        Assert.Equal(VopMatch.NoMatch, r!.Match);
+        Assert.Equal("5165-11-03-19.58.41.123456784826", r.VopId);
+        Assert.Equal("DE75590501010210035390", r.Iban);
+        Assert.StartsWith("Ohne die Beachtung", r.Notice);
+
+        var codes = new[] { "3060", "3090", "3945", "3076" };
+        Assert.True(FinTsClient.ConsentRequired(codes, false));
+        Assert.False(FinTsClient.ExecutedWithoutTan(Answer(codes)));
     }
 }

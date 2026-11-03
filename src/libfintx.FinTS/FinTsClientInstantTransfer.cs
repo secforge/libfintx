@@ -128,10 +128,15 @@ namespace libfintx.FinTS
         }
 
         /// <summary>
-        /// The order message's answer says the order was executed without a challenge: 3076 (no SCA needed) or 0020
-        /// without a TAN request (VOP E.8.1 point 2).
+        /// The bank executed the order without a challenge (VOP E.8.1 point 2): 3091 (no HKVPA needed) together with
+        /// 3076 (no SCA needed), no 3945 and no TAN request. 3076 alone is not enough — the Kreissparkasse sends it on
+        /// the HKTAN of a no-match check together with 3945 ("Freigabe kann nicht erteilt werden"); 0020 may be the
+        /// check's own answer.
         /// </summary>
-        public static bool ExecutedWithoutTan(HBCIDialogResult result) =>
-            !result.IsSCARequired && result.Messages.Any(m => m.Code == "3076" || m.Code == "0020");
+        public static bool ExecutedWithoutTan(HBCIDialogResult result)
+        {
+            var codes = result.Messages.Select(m => m.Code).ToList();
+            return !result.IsSCARequired && codes.Contains("3091") && codes.Contains("3076") && !codes.Contains("3945");
+        }
     }
 }
