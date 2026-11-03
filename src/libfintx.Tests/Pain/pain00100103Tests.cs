@@ -115,4 +115,25 @@ public class pain00100103Tests
         // Assert
         Assert.True(false);
     }
+
+    [Fact]
+    public void Without_a_payee_BIC_the_creditor_agent_is_left_out()
+    {
+        // Within the SEPA area IBAN only is allowed; an empty <BIC/> would break the schema.
+        var result = pain00100103.Create("secforge GmbH", "DE02120300000000202051", "BYLADEM1001",
+            "ServiceKontor", "DE89370400440532013000", "", 17.85m, "RE 27910", new DateTime(1999, 1, 1));
+
+        Assert.DoesNotContain("<CdtrAgt>", result);
+        Assert.DoesNotContain("<BIC></BIC>", result);
+        Assert.Contains("<IBAN>DE89370400440532013000</IBAN>", result);
+    }
+
+    [Fact]
+    public void With_a_payee_BIC_the_creditor_agent_is_sent()
+    {
+        var result = pain00100103.Create("secforge GmbH", "DE02120300000000202051", "BYLADEM1001",
+            "ServiceKontor", "DE89370400440532013000", "COBADEFFXXX", 17.85m, "RE 27910", new DateTime(1999, 1, 1));
+
+        Assert.Contains("<CdtrAgt><FinInstnId><BIC>COBADEFFXXX</BIC></FinInstnId></CdtrAgt>", result);
+    }
 }

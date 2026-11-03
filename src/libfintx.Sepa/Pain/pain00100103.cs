@@ -102,11 +102,13 @@ namespace libfintx.Sepa
                             "<Amt>" +
                                 "<InstdAmt Ccy=\"EUR\">" + Amount_ + "</InstdAmt>" +
                             "</Amt>" +
+                            // IBAN only within the SEPA area: without a BIC the creditor agent is left out.
+                            (string.IsNullOrWhiteSpace(ReceiverBIC) ? "" :
                             "<CdtrAgt>" +
                                 "<FinInstnId>" +
                                     "<BIC>" + ReceiverBIC + "</BIC>" +
                                 "</FinInstnId>" +
-                            "</CdtrAgt>" +
+                            "</CdtrAgt>") +
                             "<Cdtr>" +
                                 "<Nm>" + Receiver_ + "</Nm>" +
                             "</Cdtr>" +
@@ -201,11 +203,12 @@ namespace libfintx.Sepa
                     "<Amt>" +
                     "<InstdAmt Ccy=\"EUR\">" + Amount__ + "</InstdAmt>" +
                     "</Amt>" +
+                    (string.IsNullOrWhiteSpace(transaction.ReceiverBic) ? "" :
                     "<CdtrAgt>" +
                     "<FinInstnId>" +
                     "<BIC>" + transaction.ReceiverBic + "</BIC>" +
                     "</FinInstnId>" +
-                    "</CdtrAgt>" +
+                    "</CdtrAgt>") +
                     "<Cdtr>" +
                     "<Nm>" + SepaHelper.Escape(transaction.Receiver) + "</Nm>" +
                     "</Cdtr>" +
