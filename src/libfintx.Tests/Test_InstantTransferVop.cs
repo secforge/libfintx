@@ -1,0 +1,193 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using libfintx.FinTS;
+using libfintx.FinTS.BankParameterData;
+using libfintx.FinTS.Data;
+using Xunit;
+
+namespace libfintx.Tests;
+
+/// <summary>
+/// SEPA instant transfer (HKIPZ, CR0482) with the payee name check (Verification of Payee: HKVPP/HIVPP/HKVPA,
+/// "FinTS 3.0 Messages – Geschäftsvorfälle VOP" V1.02). Parameters as the Kreissparkasse Saarpfalz sends them.
+/// </summary>
+public class Test_InstantTransferVop
+{
+    private const string Pain002 = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.10";
+
+    // HIVPPS v1: max orders, signatures, security class, then the DEG: max CT-transactions, notice structured,
+    // delivery (V complete), batch with one order allowed, number of entries allowed, report formats, VOP orders.
+    private const string Hivpps =
+        "HIVPPS:82:1:4+1+0+0+1000:N:V:J:N:urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.002.001.10:HKCCS:HKIPZ:HKCCM'";
+    private const string Hipins = "HIPINS:143:1:4+1+1+0+5:38:6:USERID:CUSTID:HKIPZ:J:HKCCS:J:HKVPP:N:HKVPA:N'";
+
+    private static FinTsClient Client()
+    {
+        var client = TestHelper.CreateTestClient(new ConnectionDetails
+        {
+            Url = "http://127.0.0.1:1/",
+            Blz = 59450010,
+            UserId = "testuser",
+            Pin = "testpin",
+            CustomerSystemId = "0",
+            Iban = "DE15594500101030227159",
+            Bic = "SALADE51HOM",
+            AccountHolder = "secforge GmbH",
+        });
+        client.HIRMS = "911";
+        client.HITANS = 7;
+        client.BPD = BPD.Parse(Hipins + Hivpps);
+        return client;
+    }
+
+    [Fact]
+    public void Parameters_name_the_report_format_and_the_orders_that_need_the_check()
+    {
+        var p = VopParameters.FromBpd(Hipins + Hivpps);
+
+        Assert.NotNull(p);
+        Assert.Equal(Pain002, p!.ReportDescriptor);
+        Assert.Contains("HKIPZ", p.Orders);
+        Assert.Contains("HKCCS", p.Orders);
+        Assert.True(p.Requires("HKIPZ"));
+        Assert.False(p.Requires("HKCDE"));
+    }
+
+    [Fact]
+    public void Without_HIVPPS_no_check_is_required()
+    {
+        Assert.Null(VopParameters.FromBpd(Hipins));
+    }
+
+    [Fact]
+    public void Check_sends_HKVPP_then_HKIPZ_then_HKTAN_for_HKIPZ()
+    {
+        var segments = HKIPZ.Build(Client(), "Rohde & Schwarz GmbH", "DE89370400440532013000", "COBADEFFXXX", 17.85m,
+            "RE 27910/2026", VopStep.Check(Pain002));
+
+        var list = Helper.SplitSegments(segments).ToList();
+        Assert.Equal(3, list.Count);
+        Assert.Equal("HKVPP:3:1+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.002.001.10", list[0]);   // split drops the "'"
+        Assert.StartsWith("HKIPZ:4:1+DE15594500101030227159:SALADE51HOM+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@", list[1]);
+        Assert.StartsWith("HKTAN:5:7+4+HKIPZ", list[2]);
+    }
+
+    [Fact]
+    public void Pain_message_is_a_complete_binary_element_with_the_payment()
+    {
+        var segments = HKIPZ.Build(Client(), "ServiceKontor Andrea Mueller", "DE89370400440532013000", "COBADEFFXXX",
+            17.85m, "RE 27910/2026", VopStep.Check(Pain002));
+        var hkipz = Helper.SplitSegments(segments).ElementAt(1);
+
+        var at = hkipz.IndexOf("+@", StringComparison.Ordinal) + 2;
+        var end = hkipz.IndexOf('@', at);
+        var length = int.Parse(hkipz.Substring(at, end - at));
+        var xml = hkipz.Substring(end + 1, length);
+        Assert.Equal(hkipz.Length, end + 1 + length);   // exactly the binary element ends the segment
+        Assert.Contains("<InstdAmt Ccy=\"EUR\">17.85</InstdAmt>", xml);
+        Assert.Contains("<IBAN>DE89370400440532013000</IBAN>", xml);
+        Assert.Contains("<ReqdExctnDt>1999-01-01</ReqdExctnDt>", xml);   // never a date for a non-scheduled order
+    }
+
+    [Fact]
+    public void Confirmation_sends_HKVPA_with_the_VOP_ID_then_the_same_HKIPZ()
+    {
+        var segments = HKIPZ.Build(Client(), "X", "DE89370400440532013000", "COBADEFFXXX", 1m, "Y",
+            VopStep.Confirm("AB+C'D:E"));
+
+        var list = Helper.SplitSegments(segments).ToList();
+        Assert.Equal("HKVPA:3:1+@8@AB+C'D:E", list[0]);
+        Assert.StartsWith("HKIPZ:4:1+", list[1]);
+        Assert.StartsWith("HKTAN:5:7+4+HKIPZ", list[2]);
+    }
+
+    [Fact]
+    public void Without_a_check_HKIPZ_comes_first()
+    {
+        var segments = HKIPZ.Build(Client(), "X", "DE89370400440532013000", "COBADEFFXXX", 1m, "Y", VopStep.None);
+
+        var list = Helper.SplitSegments(segments).ToList();
+        Assert.StartsWith("HKIPZ:3:1+", list[0]);
+        Assert.StartsWith("HKTAN:4:7+4+HKIPZ", list[1]);
+    }
+
+    [Fact]
+    public void Result_of_a_single_transaction_is_read_from_its_DEG()
+    {
+        const string response = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'"
+            + "HIRMS:4:2:3+3945::Freigabe kann nicht erteilt werden'"
+            + "HIVPP:5:1:3+@6@VOP-01+20261103:235959+++"
+            + "+DE89370400440532013000::ServiceKontor Andrea Müller::RVMC+Der Name weicht ab?: bitte prüfen.'";
+
+        var r = VopResult.Parse(response);
+
+        Assert.NotNull(r);
+        Assert.Equal("VOP-01", r!.VopId);
+        Assert.Equal(VopMatch.CloseMatch, r.Match);
+        Assert.Equal("DE89370400440532013000", r.Iban);
+        Assert.Equal("ServiceKontor Andrea Müller", r.BankName);
+        Assert.Equal("Der Name weicht ab: bitte prüfen.", r.Notice);
+    }
+
+    [Fact]
+    public void Binary_VOP_ID_may_contain_syntax_characters()
+    {
+        var r = VopResult.Parse("HIVPP:5:1:3+@9@a+b:c'd?e+++++DE89370400440532013000::::RCVC'");
+
+        Assert.Equal("a+b:c'd?e", r!.VopId);
+        Assert.Equal(VopMatch.Match, r.Match);
+    }
+
+    [Theory]
+    [InlineData("RCVC", VopMatch.Match)]
+    [InlineData("RVMC", VopMatch.CloseMatch)]
+    [InlineData("RVNM", VopMatch.NoMatch)]
+    [InlineData("RVNA", VopMatch.NotApplicable)]
+    [InlineData("PDNG", VopMatch.Pending)]
+    public void Result_codes_map(string code, VopMatch match)
+    {
+        Assert.Equal(match, VopResult.Parse($"HIVPP:5:1:3+@2@id+++++DE89370400440532013000::::{code}'")!.Match);
+    }
+
+    [Fact]
+    public void Result_is_read_from_a_pain002_when_the_bank_sends_one()
+    {
+        const string xml = "<?xml version=\"1.0\"?><Document><CstmrPmtStsRpt><OrgnlPmtInfAndSts><TxInfAndSts>"
+            + "<TxSts>RVNM</TxSts><OrgnlTxRef><Cdtr><Pty><Nm>Max Muster</Nm></Pty></Cdtr></OrgnlTxRef>"
+            + "</TxInfAndSts></OrgnlPmtInfAndSts></CstmrPmtStsRpt></Document>";
+        var response = $"HIVPP:5:1:3+@3@xyz+++{Pain002.Replace(":", "?:")}+@{xml.Length}@{xml}'";
+
+        var r = VopResult.Parse(response);
+
+        Assert.Equal(VopMatch.NoMatch, r!.Match);
+        Assert.Equal(xml, r.PaymentStatusReport);
+    }
+
+    [Fact]
+    public void Pending_answer_carries_polling_id_and_waiting_time_but_no_VOP_ID()
+    {
+        var r = VopResult.Parse("HIVPP:5:1:3+++@4@P-01+++++2'");
+
+        Assert.Null(r!.VopId);
+        Assert.Equal("P-01", r.PollingId);
+        Assert.Equal(2, r.WaitSeconds);
+    }
+
+    [Fact]
+    public void No_HIVPP_no_result()
+    {
+        Assert.Null(VopResult.Parse("HIRMG:2:2+0010::Nachricht entgegengenommen.'"));
+    }
+
+    [Theory]
+    [InlineData(new[] { "3091", "0030" }, true, false)]    // match: TAN only
+    [InlineData(new[] { "3945", "3090" }, false, true)]    // close/no match: confirm first
+    [InlineData(new[] { "3945", "0030" }, true, true)]     // 3945 voids even a challenge, also with a match
+    [InlineData(new[] { "3090" }, false, true)]            // no challenge, no 3091: confirm first
+    [InlineData(new[] { "0030" }, true, false)]            // a challenge without 3945: TAN
+    public void Consent_follows_the_return_codes(string[] codes, bool challengeSent, bool consent)
+    {
+        Assert.Equal(consent, FinTsClient.ConsentRequired(codes, challengeSent));
+    }
+}
