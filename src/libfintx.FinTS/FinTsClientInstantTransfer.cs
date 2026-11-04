@@ -17,10 +17,13 @@ namespace libfintx.FinTS
         public bool ExecutedWithoutTan { get; }
         /// <summary>The name check did not finish (no VOP-ID after polling): nothing was authorised.</summary>
         public bool VerificationIncomplete { get; }
+        /// <summary>The bank's order identification (HIIPZ): the order was accepted for execution.</summary>
+        public string? OrderId { get; }
 
         public InstantTransferOutcome(HBCIDialogResult result, VopResult? verification, bool declined,
-            bool executedWithoutTan = false, bool verificationIncomplete = false)
+            bool executedWithoutTan = false, bool verificationIncomplete = false, string? orderId = null)
         {
+            OrderId = orderId ?? FinTsClient.InstantOrderId(result.RawData);
             Result = result;
             Verification = verification;
             Declined = declined;
@@ -124,7 +127,37 @@ namespace libfintx.FinTS
             }
 
             result = await ProcessSCA(result, tanDialog);
-            return new InstantTransferOutcome(result, verification, false);
+
+            // Accepted but not confirmed as executed (0010, or 3045): ask for the status until the bank says executed or
+            // failed — an instant transfer settles within seconds. HKIPS needs no TAN; it only reads.
+            var orderId = InstantOrderId(result.RawData);
+            for (var queries = 0; orderId != null && !result.HasError && !InstantStatusFinal(result) && queries < MaxStatusQueries; queries++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                var status = await HKIPZ.Init_HKIPS(this, orderId);
+                result = new HBCIDialogResult(Parse_BankCode(status), status);
+            }
+            return new InstantTransferOutcome(result, verification, false, orderId: orderId);
+        }
+
+        /// <summary>Most status queries (HKIPS) after an accepted instant transfer, two seconds apart.</summary>
+        private const int MaxStatusQueries = 5;
+
+        /// <summary>Whether a bank answer settles an instant transfer: executed (0020) or an error; 3045 means ask again.</summary>
+        public static bool InstantStatusFinal(HBCIDialogResult result)
+        {
+            var codes = result.Messages.Select(m => m.Code).ToList();
+            return !codes.Contains("3045") && (codes.Contains("0020") || codes.Any(c => c.StartsWith("9", StringComparison.Ordinal)));
+        }
+
+        /// <summary>The order identification of an accepted instant transfer (HIIPZ, first data element), or null.</summary>
+        public static string? InstantOrderId(string? message)
+        {
+            if (string.IsNullOrEmpty(message))
+                return null;
+            var segment = Data.FinTsTokens.Parse(message).FirstOrDefault(s => s.Count > 1 && s[0].Count > 0 && s[0][0] == "HIIPZ");
+            var id = segment?[1].FirstOrDefault();
+            return string.IsNullOrWhiteSpace(id) ? null : id;
         }
 
         /// <summary>

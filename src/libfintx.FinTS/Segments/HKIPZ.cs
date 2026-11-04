@@ -108,6 +108,28 @@ namespace libfintx.FinTS
             return result;
         }
 
+        /// <summary>
+        /// HKIPS v1 (CR0482): the status of an instant transfer the bank accepted — ordering account, the pain format of
+        /// the order, the bank's order identification from HIIPZ. Needs no TAN at the Kreissparkasse (HIPINS HKIPS:N).
+        /// </summary>
+        public static string BuildStatusQuery(FinTsClient client, string orderId)
+        {
+            var details = client.ConnectionDetails;
+            var seg = new SEG();
+            client.SEGNUM = 3;
+            return seg.toSEG(new SEG_DATA
+            {
+                Header = "HKIPS", Num = client.SEGNUM, Version = 1, RefNum = 0,
+                RawData = $"{details.Iban}{DEG.Separator}{details.Bic}+{Helper.EscapeEdifactString(Pain001)}+{Helper.EscapeEdifactString(orderId)}"
+            }) + seg.Terminator;
+        }
+
+        public static async Task<string> Init_HKIPS(FinTsClient client, string orderId)
+        {
+            client.Logger.LogInformation("Instant transfer status (HKIPS)");
+            return await SendAsync(client, BuildStatusQuery(client, orderId));
+        }
+
         /// <summary>HKVPP alone, to fetch a result the bank had not finished (Polling-ID from HIVPP).</summary>
         public static string BuildPoll(FinTsClient client, string reportDescriptor, string pollingId)
         {

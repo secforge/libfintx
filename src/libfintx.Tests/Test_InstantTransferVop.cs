@@ -298,4 +298,34 @@ public class Test_InstantTransferVop
 
         Assert.Null(VopResult.Parse(message));   // no stack overflow, nothing found
     }
+
+    [Fact]
+    public void Order_identification_is_read_from_HIIPZ()
+    {
+        // Kreissparkasse, 2026-11-03, answer to the TAN of an instant transfer (order id shortened).
+        const string answer = "HIRMG:3:2+0010::Nachricht entgegengenommen.'HIRMS:4:2:3+0010::Der Auftrag wurde entgegengenommen.'"
+            + "HITAN:5:6:3+2++3379-11-03-20.33.04.904805'HIIPZ:6:1:3+SALADE51HOM-M12345678904958b2'";
+
+        Assert.Equal("SALADE51HOM-M12345678904958b2", FinTsClient.InstantOrderId(answer));
+        Assert.Null(FinTsClient.InstantOrderId("HIRMG:3:2+0010::Nachricht entgegengenommen.'"));
+    }
+
+    [Fact]
+    public void Status_query_sends_account_pain_format_and_order_id()
+    {
+        var segments = HKIPZ.BuildStatusQuery(Client(), "SALADE51HOM-M1234:5+6'7");
+
+        Assert.Equal("HKIPS:3:1+DE15594500101030227159:SALADE51HOM+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03"
+            + "+SALADE51HOM-M1234?:5?+6?'7", Helper.SplitSegments(segments).Single());
+    }
+
+    [Theory]
+    [InlineData(new[] { "0010", "0020" }, true)]
+    [InlineData(new[] { "9210" }, true)]
+    [InlineData(new[] { "0010", "3045" }, false)]   // ask again
+    [InlineData(new[] { "0010" }, false)]           // accepted, not yet executed
+    public void Status_is_final_on_execution_or_error(string[] codes, bool final)
+    {
+        Assert.Equal(final, FinTsClient.InstantStatusFinal(Answer(codes)));
+    }
 }
