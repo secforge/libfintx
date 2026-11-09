@@ -135,7 +135,7 @@ public class SwiftTransaction
     /// Feldschlüssel: 00
     /// </summary>
     [StringLength(27)]
-    public string? Text { get; set; }
+    public string Text { get; set; }
 
     /// <summary>
     /// Primanoten Nr.
@@ -143,7 +143,7 @@ public class SwiftTransaction
     /// Feldschlüssel: 10
     /// </summary>
     [StringLength(10)]
-    public string? Primanota { get; set; }
+    public string Primanota { get; set; }
 
     /// <summary>
     /// Geschaeftsvorfallcode

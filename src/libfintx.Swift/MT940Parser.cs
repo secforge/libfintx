@@ -46,7 +46,7 @@ public class MT940Parser
     /// <param name="loggerFactory">
     /// A logging factory to create the logging where to write warnings.
     /// </param>
-    public MT940Parser(bool pending = false, ILoggerFactory? loggerFactory = null)
+    public MT940Parser(bool pending = false, ILoggerFactory loggerFactory = null)
     {
         SetPending = pending;
         _logger = loggerFactory?.CreateLogger<MT940Parser>();
@@ -215,7 +215,9 @@ public class MT940Parser
                     year++;
                 }
 
+#pragma warning disable CS0618 // InputDate is kept filled for callers that still read it
                 SWIFTTransaction.InputDate = new DateTime(year, month, day);
+#pragma warning restore CS0618
 
                 swiftData = swiftData.Length > 4 ? swiftData.Substring(4) : string.Empty;
             }
@@ -596,10 +598,12 @@ public class MT940Parser
         // Process missing input dates
         foreach (var tx in statement.SwiftTransactions)
         {
+#pragma warning disable CS0618 // InputDate is kept filled for callers that still read it
             if (tx.InputDate == default)
             {
                 tx.InputDate = statement.EndDate;
             }
+#pragma warning restore CS0618
         }
 
         // Set pending

@@ -51,7 +51,7 @@ public static class MT940
     /// <returns>
     /// A enumerable object returning a list of swift statements from the MT940 statement.
     /// </returns>
-    public static IEnumerable<SwiftStatement> Deserialize(Stream stream, bool pending = false, ILoggerFactory? loggerFactory = null)
+    public static IEnumerable<SwiftStatement> Deserialize(Stream stream, bool pending = false, ILoggerFactory loggerFactory = null)
     {
         var mt940Parser = new MT940Parser(pending, loggerFactory);
         return mt940Parser.Deserialize(stream);
@@ -72,7 +72,7 @@ public static class MT940
     /// <returns>
     /// A enumerable object returning a list of swift statements from the MT940 statement.
     /// </returns>
-    public static IEnumerable<SwiftStatement> Deserialize(string sta, bool pending = false, ILoggerFactory? loggerFactory = null)
+    public static IEnumerable<SwiftStatement> Deserialize(string sta, bool pending = false, ILoggerFactory loggerFactory = null)
     {
         return Deserialize(new MemoryStream(Encoding.UTF8.GetBytes(sta)), pending, loggerFactory);
     }
