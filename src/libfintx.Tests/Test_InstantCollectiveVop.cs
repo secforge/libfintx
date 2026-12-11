@@ -111,6 +111,42 @@ public class Test_InstantCollectiveVop
 
     private static string Hivpp(string xml) => $"HIVPP:5:1:3+@6@VOP-02+++{Pain002.Replace(":", "?:")}+@{xml.Length}@{xml}'";
 
+    // The Kreissparkasse's result of 2026-12-11 (orders 26–29): no TxInfAndSts, no PmtInfSts — only the number per status and the
+    // group status. finance showed it as a problem although all four matched.
+    private const string KskAllMatch = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.002.001.10\"> "
+        + "<CstmrPmtStsRpt><GrpHdr><MsgId>FI-HBCI-2026-12-11T16:24:07+01:00</MsgId></GrpHdr><OrgnlGrpInfAndSts><OrgnlMsgId>2026-12-11 16:23:30.903</OrgnlMsgId>"
+        + "<OrgnlMsgNmId>pain.001</OrgnlMsgNmId><OrgnlNbOfTxs>4</OrgnlNbOfTxs><GrpSts>RCVC</GrpSts><NbOfTxsPerSts><DtldNbOfTxs>4</DtldNbOfTxs>"
+        + "<DtldSts>RCVC</DtldSts></NbOfTxsPerSts> </OrgnlGrpInfAndSts><OrgnlPmtInfAndSts><OrgnlPmtInfId>2026-12-11 16:23:30.903</OrgnlPmtInfId>"
+        + "<OrgnlNbOfTxs>4</OrgnlNbOfTxs><NbOfTxsPerSts><DtldNbOfTxs>4</DtldNbOfTxs><DtldSts>RCVC</DtldSts></NbOfTxsPerSts>  </OrgnlPmtInfAndSts> "
+        + "</CstmrPmtStsRpt></Document> ";
+
+    [Fact]
+    public void A_collective_result_without_items_is_read_from_the_counts_per_status()
+    {
+        var r = VopResult.Parse(Hivpp(KskAllMatch))!;
+
+        Assert.Empty(r.Items);
+        Assert.Equal(VopMatch.Match, r.Match);
+    }
+
+    [Fact]
+    public void Without_items_the_worst_status_counted_wins()
+    {
+        var xml = KskAllMatch.Replace("<NbOfTxsPerSts><DtldNbOfTxs>4</DtldNbOfTxs><DtldSts>RCVC</DtldSts></NbOfTxsPerSts>  </OrgnlPmtInfAndSts>",
+            "<NbOfTxsPerSts><DtldNbOfTxs>3</DtldNbOfTxs><DtldSts>RCVC</DtldSts></NbOfTxsPerSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs>"
+            + "<DtldSts>RVNM</DtldSts></NbOfTxsPerSts></OrgnlPmtInfAndSts>");
+
+        Assert.Equal(VopMatch.NoMatch, VopResult.Parse(Hivpp(xml))!.Match);
+    }
+
+    [Fact]
+    public void Without_items_the_payment_block_status_counts_as_in_hbci4java()
+    {
+        var xml = KskAllMatch.Replace("<OrgnlNbOfTxs>4</OrgnlNbOfTxs><NbOfTxsPerSts>", "<OrgnlNbOfTxs>4</OrgnlNbOfTxs><PmtInfSts>RVMC</PmtInfSts><NbOfTxsPerSts>");
+
+        Assert.Equal(VopMatch.CloseMatch, VopResult.Parse(Hivpp(xml))!.Match);
+    }
+
     [Fact]
     public void A_collective_check_reports_each_item()
     {

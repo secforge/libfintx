@@ -136,7 +136,9 @@ namespace libfintx.FinTS.Data
             result.Items = ItemsInReport(result.PaymentStatusReport);
             result.Match = MatchOf(Field(6, 4))
                 ?? (result.Items.Count > 1 ? (VopMatch?) Worst(result.Items.Select(i => i.Match)) : null)
-                ?? MatchOf(StatusInReport(result.PaymentStatusReport)) ?? VopMatch.None;
+                ?? MatchOf(StatusInReport(result.PaymentStatusReport))
+                ?? (result.Items.Count == 0 ? SummaryInReport(result.PaymentStatusReport) : null)
+                ?? VopMatch.None;
             return result;
         }
 
@@ -217,6 +219,26 @@ namespace libfintx.FinTS.Data
                     MatchOf(Tag(part, "TxSts")) ?? VopMatch.None,
                     Tag(part, "AddtlInf")))
                 .ToList();
+        }
+
+        /// <summary>
+        /// The result of a pain.002 without any TxInfAndSts: the payment block's status (PmtInfSts, as hbci4java's ParsePain00200110
+        /// reads it — the HypoVereinsbank omits the items), else the worst status counted in NbOfTxsPerSts/DtldSts, else the group
+        /// status GrpSts. The Kreissparkasse sends only the counts and GrpSts ("4 × RCVC", 2026-12-11); null when none is there.
+        /// </summary>
+        private static VopMatch? SummaryInReport(string? xml)
+        {
+            if (string.IsNullOrEmpty(xml))
+                return null;
+            var block = Regex.Match(xml, @"<PmtInfSts>(\w{4})</PmtInfSts>");
+            if (block.Success && MatchOf(block.Groups[1].Value) is { } fromBlock)
+                return fromBlock;
+            var counted = Regex.Matches(xml, @"<DtldSts>(\w{4})</DtldSts>").Cast<Match>()
+                .Select(m => MatchOf(m.Groups[1].Value)).Where(m => m != null).Select(m => m!.Value).ToList();
+            if (counted.Count > 0)
+                return Worst(counted);
+            var group = Regex.Match(xml, @"<GrpSts>(\w{4})</GrpSts>");
+            return group.Success ? MatchOf(group.Groups[1].Value) : null;
         }
 
         /// <summary>The transaction status of a pain.002 with one transaction (TxInfAndSts/TxSts).</summary>
