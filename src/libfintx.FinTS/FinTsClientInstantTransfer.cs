@@ -132,11 +132,12 @@ namespace libfintx.FinTS
                 {
                     polled = true;
                     await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, verification.WaitSeconds ?? 2)));
-                    raw = await HKIPZ.Init_HKVPP_Poll(this, parameters!.ReportDescriptor, verification.PollingId);
+                    // The restart point of the last answer's 3040 goes back with the polling id (9210 without it, 2026-12-11).
+                    raw = await HKIPZ.Init_HKVPP_Poll(this, parameters!.ReportDescriptor, verification.PollingId, VopResult.RestartPoint(raw));
                     result = new HBCIDialogResult(Parse_BankCode(raw), raw);
                     if (result.HasError)
                         return new InstantTransferOutcome(result, VopResult.Parse(raw) ?? verification, false);
-                    verification = VopResult.Parse(raw) ?? verification;
+                    verification = VopResult.Parse(raw) is { } next ? VopResult.Combine(verification, next) : verification;
                 }
                 if (verification.VopId == null)
                     return new InstantTransferOutcome(result, verification, false, verificationIncomplete: true);

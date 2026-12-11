@@ -140,6 +140,44 @@ namespace libfintx.FinTS.Data
             return result;
         }
 
+        /// <summary>
+        /// The restart point (Aufsetzpunkt) of a 3040 "Auftrag nur teilweise ausgeführt" in the bank's answer, or null: a poll of an
+        /// unfinished or partial result must send it back with the polling id (the Kreissparkasse refused a poll without it with
+        /// 9210 "VOP-Auftrag ungültig", 2026-12-11).
+        /// </summary>
+        public static string? RestartPoint(string message) =>
+            FinTsTokens.Parse(message)
+                .Where(s => s.Count > 0 && s[0].Count > 0 && (s[0][0] == "HIRMS" || s[0][0] == "HIRMG"))
+                .SelectMany(s => s.Skip(1))
+                .Where(e => e.Count > 3 && e[0] == "3040" && e[3].Length > 0)
+                .Select(e => e[3])
+                .FirstOrDefault();
+
+        /// <summary>
+        /// A result polled in parts: the items of both, each end-to-end id once (the later answer wins), the overall match the worst
+        /// of them; everything else from the later answer, ids the later one lacks from the earlier.
+        /// </summary>
+        public static VopResult Combine(VopResult earlier, VopResult later)
+        {
+            var laterIds = later.Items.Select(i => i.EndToEndId).ToHashSet();
+            var items = earlier.Items.Where(i => !laterIds.Contains(i.EndToEndId)).Concat(later.Items).ToList();
+            return new VopResult
+            {
+                VopId = later.VopId ?? earlier.VopId,
+                PollingId = later.PollingId ?? earlier.PollingId,
+                ReportDescriptor = later.ReportDescriptor ?? earlier.ReportDescriptor,
+                PaymentStatusReport = later.PaymentStatusReport ?? earlier.PaymentStatusReport,
+                Iban = later.Iban ?? earlier.Iban,
+                BankName = later.BankName ?? earlier.BankName,
+                OtherIdentification = later.OtherIdentification ?? earlier.OtherIdentification,
+                ReasonNotApplicable = later.ReasonNotApplicable ?? earlier.ReasonNotApplicable,
+                Notice = later.Notice ?? earlier.Notice,
+                WaitSeconds = later.WaitSeconds,
+                Items = items,
+                Match = items.Count > 1 ? Worst(items.Select(i => i.Match)) : later.Match,
+            };
+        }
+
         private static VopMatch? MatchOf(string? code) => code switch
         {
             "RCVC" => VopMatch.Match,

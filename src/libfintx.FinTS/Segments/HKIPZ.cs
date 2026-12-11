@@ -133,15 +133,19 @@ namespace libfintx.FinTS
             return await SendAsync(client, BuildStatusQuery(client, orderId));
         }
 
-        /// <summary>HKVPP alone, to fetch a result the bank had not finished (Polling-ID from HIVPP).</summary>
-        public static string BuildPoll(FinTsClient client, string reportDescriptor, string pollingId)
+        /// <summary>
+        /// HKVPP alone, to fetch a result the bank had not finished or sent in parts: report descriptor, Polling-ID from HIVPP,
+        /// maximum entries (empty), and the restart point of the bank's 3040 when it sent one (<see cref="VopResult.RestartPoint"/>).
+        /// </summary>
+        public static string BuildPoll(FinTsClient client, string reportDescriptor, string pollingId, string? restartPoint = null)
         {
             var seg = new SEG();
             client.SEGNUM = 3;
+            var restart = string.IsNullOrEmpty(restartPoint) ? "" : $"++{Helper.EscapeEdifactString(restartPoint)}";
             return seg.toSEG(new SEG_DATA
             {
                 Header = "HKVPP", Num = client.SEGNUM, Version = 1, RefNum = 0,
-                RawData = $"{Helper.EscapeEdifactString(reportDescriptor)}+@{pollingId.Length}@{pollingId}"
+                RawData = $"{Helper.EscapeEdifactString(reportDescriptor)}+@{pollingId.Length}@{pollingId}{restart}"
             }) + seg.Terminator;
         }
 
@@ -154,10 +158,10 @@ namespace libfintx.FinTS
             return await SendAsync(client, segments);
         }
 
-        public static async Task<string> Init_HKVPP_Poll(FinTsClient client, string reportDescriptor, string pollingId)
+        public static async Task<string> Init_HKVPP_Poll(FinTsClient client, string reportDescriptor, string pollingId, string? restartPoint)
         {
             client.Logger.LogInformation("Polling the payee name check (HKVPP)");
-            return await SendAsync(client, BuildPoll(client, reportDescriptor, pollingId));
+            return await SendAsync(client, BuildPoll(client, reportDescriptor, pollingId, restartPoint));
         }
 
         internal static async Task<string> SendAsync(FinTsClient client, string segments)

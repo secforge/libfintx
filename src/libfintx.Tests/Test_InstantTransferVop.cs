@@ -174,6 +174,47 @@ public class Test_InstantTransferVop
         Assert.Equal(2, r.WaitSeconds);
     }
 
+    // The Kreissparkasse's first answer to a collective check (2026-12-11): still in progress, with a restart point in 3040. A poll
+    // without that restart point was refused with 9210 "VOP-Auftrag ungültig".
+    private const string InProgress = "HIRMG:3:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'"
+        + "HIRMS:4:2:3+3093::Namensabgleich ist noch in Bearbeitung+3040::Auftrag nur teilweise ausgeführt:notprovided'"
+        + "HIRMS:5:2:5+3945::Freigabe kann nicht erteilt werden'HIVPP:6:1:3+++@4@P-01+++++3'";
+
+    [Fact]
+    public void The_restart_point_of_3040_is_read()
+    {
+        Assert.Equal("notprovided", VopResult.RestartPoint(InProgress));
+        Assert.Null(VopResult.RestartPoint("HIRMS:4:2:3+3093::Namensabgleich ist noch in Bearbeitung'"));
+    }
+
+    [Fact]
+    public void A_poll_sends_descriptor_polling_id_and_restart_point()
+    {
+        var poll = HKIPZ.BuildPoll(Client(), "urn:iso:std:iso:20022:tech:xsd:pain.002.001.10", "P-01", "notprovided");
+
+        Assert.Equal("HKVPP:3:1+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.002.001.10+@4@P-01++notprovided'", poll);
+    }
+
+    [Fact]
+    public void Polled_parts_of_a_collective_result_are_combined()
+    {
+        static string Item(string id, string status) =>
+            $"<TxInfAndSts><OrgnlEndToEndId>{id}</OrgnlEndToEndId><TxSts>{status}</TxSts></TxInfAndSts>";
+        static string Hivpp(string items)
+        {
+            var xml = $"<Document><CstmrPmtStsRpt>{items}</CstmrPmtStsRpt></Document>";
+            return $"HIVPP:5:1:3+@6@VOP-02+++urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.002.001.10+@{xml.Length}@{xml}'";
+        }
+        var first = VopResult.Parse(Hivpp(Item("finance-22", "RCVC") + Item("finance-23", "RCVC")))!;
+        var second = VopResult.Parse(Hivpp(Item("finance-24", "RVMC")))!;
+
+        var all = VopResult.Combine(first, second);
+
+        Assert.Equal(new[] { "finance-22", "finance-23", "finance-24" }, all.Items.Select(i => i.EndToEndId));
+        Assert.Equal(VopMatch.CloseMatch, all.Match);
+        Assert.Equal("VOP-02", all.VopId);
+    }
+
     [Fact]
     public void No_HIVPP_no_result()
     {
