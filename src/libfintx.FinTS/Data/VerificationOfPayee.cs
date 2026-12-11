@@ -79,10 +79,10 @@ namespace libfintx.FinTS.Data
         public static VopStep Confirm(string vopId) => new VopStep(null, vopId);
     }
 
-    /// <summary>The bank's answer to HKVPP (HIVPP v1).</summary>
     /// <summary>One credit transfer's result of a collective check (a pain.002 TxInfAndSts).</summary>
     public sealed record VopItemResult(string? EndToEndId, string? Iban, VopMatch Match, string? BankName);
 
+    /// <summary>The bank's answer to HKVPP (HIVPP v1).</summary>
     public sealed class VopResult
     {
         /// <summary>
@@ -175,7 +175,8 @@ namespace libfintx.FinTS.Data
             }
             return Regex.Matches(xml, @"<TxInfAndSts>(.*?)</TxInfAndSts>", RegexOptions.Singleline).Cast<Match>()
                 .Select(m => m.Groups[1].Value)
-                .Select(part => new VopItemResult(Tag(part, "OrgnlEndToEndId"), Tag(part, "IBAN"), MatchOf(Tag(part, "TxSts")) ?? VopMatch.None,
+                .Select(part => new VopItemResult(Tag(part, "OrgnlEndToEndId"), Tag(Tag(part, "CdtrAcct") ?? "", "IBAN"),
+                    MatchOf(Tag(part, "TxSts")) ?? VopMatch.None,
                     Tag(part, "AddtlInf")))
                 .ToList();
         }

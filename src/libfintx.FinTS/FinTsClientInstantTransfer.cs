@@ -103,7 +103,8 @@ namespace libfintx.FinTS
                 HIRMS = hirms;
 
             var xml = HKIPM.CreatePain(this, items);
-            return await InstantOrder(tanDialog, onVerification, "HKIPM", vop => HKIPM.Init_HKIPM(this, xml, vop), queryStatus: false);
+            var total = items.Sum(i => i.Amount);
+            return await InstantOrder(tanDialog, onVerification, "HKIPM", vop => HKIPM.Init_HKIPM(this, xml, total, vop), queryStatus: false);
         }
 
         /// <summary>The name check, consent, TAN and (for HKIPZ) status queries of an instant order, after the dialog is open.</summary>

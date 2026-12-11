@@ -63,19 +63,36 @@ public class Test_InstantCollectiveVop
     }
 
     [Fact]
-    public void HKIPM_message_has_the_layout_of_HKIPZ()
+    public void HKIPM_message_has_the_layout_of_HKCCM_with_the_sum()
     {
         var client = Client();
-        var segments = HKIPM.Build(client, HKIPM.CreatePain(client, [Leon, Yassir]), VopStep.Check(Pain002));
+        var segments = HKIPM.Build(client, HKIPM.CreatePain(client, [Leon, Yassir]), 184.50m, VopStep.Check(Pain002));
 
         var list = Helper.SplitSegments(segments).ToList();
         Assert.Equal(3, list.Count);
         Assert.StartsWith("HKVPP:3:1+", list[0]);
-        Assert.StartsWith("HKIPM:4:1+DE15594500101030227159:SALADE51HOM+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@", list[1]);
+        // Account, sum field (HIIPMS "1000:J": required), single booking wanted (empty: default), descriptor, pain.
+        Assert.StartsWith("HKIPM:4:1+DE15594500101030227159:SALADE51HOM+184,50:EUR++urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@", list[1]);
         Assert.StartsWith("HKTAN:5:7+4+HKIPM", list[2]);
         var at = list[1].IndexOf("+@", StringComparison.Ordinal) + 2;
         var end = list[1].IndexOf('@', at);
         Assert.Equal(list[1].Length, end + 1 + int.Parse(list[1].Substring(at, end - at)));   // the binary element ends the segment
+    }
+
+    [Fact]
+    public void An_amount_with_more_than_two_decimals_is_refused()
+    {
+        Assert.Throws<ArgumentException>(() => HKIPM.CreatePain(Client(), [Leon with { Amount = 150.005m }]));
+    }
+
+    [Fact]
+    public void The_payee_iban_is_read_from_the_creditor_account()
+    {
+        var xml = "<?xml version=\"1.0\"?><Document><CstmrPmtStsRpt><OrgnlPmtInfAndSts><TxInfAndSts><OrgnlEndToEndId>finance-17</OrgnlEndToEndId>"
+            + "<TxSts>RCVC</TxSts><OrgnlTxRef><DbtrAcct><Id><IBAN>DE15594500101030227159</IBAN></Id></DbtrAcct>"
+            + "<CdtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></CdtrAcct></OrgnlTxRef></TxInfAndSts>"
+            + "<TxInfAndSts><OrgnlEndToEndId>finance-18</OrgnlEndToEndId><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts></CstmrPmtStsRpt></Document>";
+        Assert.Equal("DE89370400440532013000", VopResult.Parse(Hivpp(xml))!.Items[0].Iban);
     }
 
     [Fact]

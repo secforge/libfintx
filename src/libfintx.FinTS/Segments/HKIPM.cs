@@ -13,9 +13,10 @@ using Microsoft.Extensions.Logging;
 namespace libfintx.FinTS
 {
     /// <summary>
-    /// SEPA collective instant transfer (HKIPM v1) with the payee name check: the layout of HKIPZ (debtor account, pain
-    /// descriptor, pain.001 as binary element) with a pain.001 of several credit transfers; HKVPP or HKVPA goes in front,
-    /// HKTAN (process 4) behind, exactly as for HKIPZ. One TAN authorises every item.
+    /// SEPA collective instant transfer (HKIPM v1) with the payee name check: the layout of the collective transfer HKCCM — debtor
+    /// account, sum field (the Kreissparkasse's HIIPMS "1000:J" requires it), single booking wanted (empty: the bank's default),
+    /// pain descriptor, pain.001 of several credit transfers as binary element; HKVPP or HKVPA goes in front, HKTAN (process 4)
+    /// behind, as for HKIPZ. One TAN authorises every item.
     /// </summary>
     public static class HKIPM
     {
@@ -32,13 +33,15 @@ namespace libfintx.FinTS
                     throw new ArgumentException($"Keine gültige BIC für {item.Name}.", nameof(items));
                 if (item.Amount <= 0)
                     throw new ArgumentException($"Kein Betrag für {item.Name}.", nameof(items));
+                if (decimal.Round(item.Amount, 2) != item.Amount)
+                    throw new ArgumentException($"Mehr als zwei Nachkommastellen für {item.Name}.", nameof(items));
             }
             var details = client.ConnectionDetails;
             return pain00100103.CreateCollective(details.AccountHolder, details.Iban, details.Bic, items);
         }
 
         /// <summary>The segments of the message for a pain.001 built by <see cref="CreatePain"/>.</summary>
-        public static string Build(FinTsClient client, string xml, VopStep vop)
+        public static string Build(FinTsClient client, string xml, decimal total, VopStep vop)
         {
             var details = client.ConnectionDetails;
             var seg = new SEG();
@@ -63,7 +66,7 @@ namespace libfintx.FinTS
             segments.Append(seg.toSEG(new SEG_DATA
             {
                 Header = "HKIPM", Num = client.SEGNUM, Version = 1, RefNum = 0,
-                RawData = $"{details.Iban}{DEG.Separator}{details.Bic}+{Helper.EscapeEdifactString(HKIPZ.Pain001)}+@{xml.Length}@{xml}"
+                RawData = $"{details.Iban}{DEG.Separator}{details.Bic}+{Sum(total)}:EUR++{Helper.EscapeEdifactString(HKIPZ.Pain001)}+@{xml.Length}@{xml}"
             })).Append(seg.Terminator);
             var result = segments.ToString();
             if (client.BPD?.IsTANRequired("HKIPM") == true)
@@ -74,10 +77,13 @@ namespace libfintx.FinTS
             return result;
         }
 
-        public static async Task<string> Init_HKIPM(FinTsClient client, string xml, VopStep vop)
+        /// <summary>A FinTS amount (BTG value): decimal comma, two places.</summary>
+        public static string Sum(decimal total) => total.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture).Replace('.', ',');
+
+        public static async Task<string> Init_HKIPM(FinTsClient client, string xml, decimal total, VopStep vop)
         {
             client.Logger.LogInformation("Starting job HKIPM: Collective instant transfer");
-            var segments = Build(client, xml, vop);
+            var segments = Build(client, xml, total, vop);
             // From here on the bank may execute the order (even without a TAN, VOP E.8.1 point 2).
             client.InstantOrderSubmitted = true;
             return await HKIPZ.SendAsync(client, segments);
