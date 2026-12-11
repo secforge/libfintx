@@ -78,11 +78,43 @@ namespace libfintx.FinTS
 
             // One pain.001 for the whole conversation: the confirmation must resend exactly the checked order.
             var xml = HKIPZ.CreatePain(this, receiverName, receiverIban, receiverBic, amount, purpose);
-            var parameters = VopParameters.FromBpd(BPD?.Raw);
-            var check = parameters != null && parameters.Requires("HKIPZ") ? VopStep.Check(parameters.ReportDescriptor) : VopStep.None;
+            return await InstantOrder(tanDialog, onVerification, "HKIPZ", vop => HKIPZ.Init_HKIPZ(this, xml, vop), queryStatus: true);
+        }
 
-            var raw = await HKIPZ.Init_HKIPZ(this, xml, check);
-            result = new HBCIDialogResult(Parse_BankCode(raw), raw);
+        /// <summary>
+        /// SEPA collective instant transfer (HKIPM): the flow of <see cref="InstantTransfer"/> — one name check for all
+        /// <paramref name="items"/> (each item's result in <see cref="VopResult.Items"/>), consent when the bank asks for it,
+        /// one TAN. Without a status query: the collective order's identification is not read (the debit comes with the sync).
+        /// </summary>
+        public async Task<InstantTransferOutcome> InstantCollectiveTransfer(TANDialog tanDialog,
+            Func<VopResult, bool, Task<bool>> onVerification, System.Collections.Generic.IReadOnlyList<libfintx.Sepa.CollectiveItem> items,
+            string hirms)
+        {
+            InstantOrderSubmitted = false;
+            var result = await InitializeConnection();
+            if (result.HasError)
+                return new InstantTransferOutcome(result, null, false);
+
+            result = await ProcessSCA(result, tanDialog, true);
+            if (!result.IsSuccess)
+                return new InstantTransferOutcome(result, null, false);
+
+            if (!string.IsNullOrEmpty(hirms))
+                HIRMS = hirms;
+
+            var xml = HKIPM.CreatePain(this, items);
+            return await InstantOrder(tanDialog, onVerification, "HKIPM", vop => HKIPM.Init_HKIPM(this, xml, vop), queryStatus: false);
+        }
+
+        /// <summary>The name check, consent, TAN and (for HKIPZ) status queries of an instant order, after the dialog is open.</summary>
+        private async Task<InstantTransferOutcome> InstantOrder(TANDialog tanDialog, Func<VopResult, bool, Task<bool>> onVerification,
+            string order, Func<VopStep, Task<string>> send, bool queryStatus)
+        {
+            var parameters = VopParameters.FromBpd(BPD?.Raw);
+            var check = parameters != null && parameters.Requires(order) ? VopStep.Check(parameters.ReportDescriptor) : VopStep.None;
+
+            var raw = await send(check);
+            HBCIDialogResult result = new HBCIDialogResult(Parse_BankCode(raw), raw);
             if (result.HasError)
                 return new InstantTransferOutcome(result, VopResult.Parse(raw), false);
             if (ExecutedWithoutTan(result))
@@ -117,7 +149,7 @@ namespace libfintx.FinTS
 
                 if (resend)
                 {
-                    raw = await HKIPZ.Init_HKIPZ(this, xml, VopStep.Confirm(verification.VopId));
+                    raw = await send(VopStep.Confirm(verification.VopId));
                     result = new HBCIDialogResult(Parse_BankCode(raw), raw);
                     if (result.HasError)
                         return new InstantTransferOutcome(result, verification, false);
@@ -131,7 +163,7 @@ namespace libfintx.FinTS
             // Accepted but not confirmed as executed (0010, or 3045): ask for the status until the bank says executed or
             // failed — an instant transfer settles within seconds. HKIPS needs no TAN; it only reads.
             var orderId = InstantOrderId(result.RawData);
-            for (var queries = 0; orderId != null && !result.HasError && !InstantStatusFinal(result) && queries < MaxStatusQueries; queries++)
+            for (var queries = 0; queryStatus && orderId != null && !result.HasError && !InstantStatusFinal(result) && queries < MaxStatusQueries; queries++)
             {
                 await Task.Delay(TimeSpan.FromSeconds(2));
                 var status = await HKIPZ.Init_HKIPS(this, orderId);

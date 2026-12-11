@@ -24,14 +24,57 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Security;
 using libfintx.Globals;
 using libfintx.Sepa.Helper;
 
 namespace libfintx.Sepa
 {
+    /// <summary>One credit transfer of a collective order (CreateCollective).</summary>
+#nullable enable
+    public sealed record CollectiveItem(string Name, string Iban, string? Bic, decimal Amount, string Purpose, string EndToEndId);
+#nullable restore
+
     public static class pain00100103
     {
+        /// <summary>
+        /// A collective credit transfer (HKIPM, also HKCCM): one payment info with <paramref name="items"/>, batch booking, the
+        /// sum in group header and payment info; requested day 1999-01-01 like a non-scheduled single order (HKIPZ).
+        /// </summary>
+        public static string CreateCollective(string debtorName, string debtorIban, string debtorBic, IReadOnlyList<CollectiveItem> items)
+        {
+            var now = DateTime.Now;
+            var msgId = $"{now:yyyy-MM-dd HH:mm:ss.fff}";
+            string Money(decimal v) => v.ToString("0.00", CultureInfo.InvariantCulture);
+            var sum = Money(items.Sum(i => i.Amount));
+            var debtor = SepaHelper.Escape(debtorName);
+            var count = items.Count.ToString(CultureInfo.InvariantCulture);
+            var sb = new System.Text.StringBuilder();
+            sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+              .Append("<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.001.001.03\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"urn:iso:std:iso:20022:tech:xsd:pain.001.001.03 pain.001.001.03.xsd\">")
+              .Append("<CstmrCdtTrfInitn><GrpHdr><MsgId>").Append(msgId).Append("</MsgId><CreDtTm>").Append($"{now:s}").Append("</CreDtTm>")
+              .Append("<NbOfTxs>").Append(count).Append("</NbOfTxs><CtrlSum>").Append(sum).Append("</CtrlSum>")
+              .Append("<InitgPty><Nm>").Append(debtor).Append("</Nm></InitgPty></GrpHdr>")
+              .Append("<PmtInf><PmtInfId>").Append(msgId).Append("</PmtInfId><PmtMtd>TRF</PmtMtd><BtchBookg>true</BtchBookg>")
+              .Append("<NbOfTxs>").Append(count).Append("</NbOfTxs><CtrlSum>").Append(sum).Append("</CtrlSum>")
+              .Append("<PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf><ReqdExctnDt>1999-01-01</ReqdExctnDt>")
+              .Append("<Dbtr><Nm>").Append(debtor).Append("</Nm></Dbtr><DbtrAcct><Id><IBAN>").Append(debtorIban).Append("</IBAN></Id></DbtrAcct>")
+              .Append("<DbtrAgt><FinInstnId><BIC>").Append(debtorBic).Append("</BIC></FinInstnId></DbtrAgt><ChrgBr>SLEV</ChrgBr>");
+            foreach (var item in items)
+            {
+                sb.Append("<CdtTrfTxInf><PmtId><EndToEndId>").Append(SepaHelper.Escape(item.EndToEndId)).Append("</EndToEndId></PmtId>")
+                  .Append("<Amt><InstdAmt Ccy=\"EUR\">").Append(Money(item.Amount)).Append("</InstdAmt></Amt>");
+                if (!string.IsNullOrWhiteSpace(item.Bic))
+                    sb.Append("<CdtrAgt><FinInstnId><BIC>").Append(item.Bic).Append("</BIC></FinInstnId></CdtrAgt>");
+                sb.Append("<Cdtr><Nm>").Append(SepaHelper.Escape(item.Name)).Append("</Nm></Cdtr>")
+                  .Append("<CdtrAcct><Id><IBAN>").Append(item.Iban).Append("</IBAN></Id></CdtrAcct>")
+                  .Append("<RmtInf><Ustrd>").Append(SepaHelper.Escape(item.Purpose)).Append("</Ustrd></RmtInf></CdtTrfTxInf>");
+            }
+            sb.Append("</PmtInf></CstmrCdtTrfInitn></Document>");
+            return sb.ToString();
+        }
+
         /// <summary>
         /// Create pain version 00100103
         /// </summary>

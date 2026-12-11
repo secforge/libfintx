@@ -80,8 +80,17 @@ namespace libfintx.FinTS.Data
     }
 
     /// <summary>The bank's answer to HKVPP (HIVPP v1).</summary>
+    /// <summary>One credit transfer's result of a collective check (a pain.002 TxInfAndSts).</summary>
+    public sealed record VopItemResult(string? EndToEndId, string? Iban, VopMatch Match, string? BankName);
+
     public sealed class VopResult
     {
+        /// <summary>
+        /// Each credit transfer's result when the bank reports them in a pain.002 (a collective order); empty otherwise. The
+        /// overall <see cref="Match"/> is then the worst of them.
+        /// </summary>
+        public IReadOnlyList<VopItemResult> Items { get; private set; } = Array.Empty<VopItemResult>();
+
         /// <summary>Identifies the checked order; set once the result is complete. Sent back in HKVPA.</summary>
         public string? VopId { get; private set; }
         public string? PollingId { get; private set; }
@@ -124,7 +133,10 @@ namespace libfintx.FinTS.Data
                 Notice = Field(7),
                 WaitSeconds = int.TryParse(Field(8), NumberStyles.None, CultureInfo.InvariantCulture, out var wait) ? wait : null,
             };
-            result.Match = MatchOf(Field(6, 4)) ?? MatchOf(StatusInReport(result.PaymentStatusReport)) ?? VopMatch.None;
+            result.Items = ItemsInReport(result.PaymentStatusReport);
+            result.Match = MatchOf(Field(6, 4))
+                ?? (result.Items.Count > 1 ? (VopMatch?) Worst(result.Items.Select(i => i.Match)) : null)
+                ?? MatchOf(StatusInReport(result.PaymentStatusReport)) ?? VopMatch.None;
             return result;
         }
 
@@ -137,6 +149,36 @@ namespace libfintx.FinTS.Data
             "PDNG" => VopMatch.Pending,
             _ => null
         };
+
+        /// <summary>Pending first (not finished), then the deviations from bad to good.</summary>
+        private static VopMatch Worst(IEnumerable<VopMatch> matches)
+        {
+            var all = matches.ToList();
+            foreach (var m in new[] { VopMatch.Pending, VopMatch.NoMatch, VopMatch.NotApplicable, VopMatch.CloseMatch, VopMatch.Match })
+                if (all.Contains(m))
+                    return m;
+            return VopMatch.None;
+        }
+
+        /// <summary>
+        /// Every TxInfAndSts of a pain.002: its OrgnlEndToEndId, status, the creditor IBAN of the original transaction and, for a
+        /// deviation, the name the payee's bank has (StsRsnInf/AddtlInf).
+        /// </summary>
+        private static IReadOnlyList<VopItemResult> ItemsInReport(string? xml)
+        {
+            if (string.IsNullOrEmpty(xml))
+                return Array.Empty<VopItemResult>();
+            string? Tag(string part, string name)
+            {
+                var m = Regex.Match(part, $@"<{name}>(.*?)</{name}>", RegexOptions.Singleline);
+                return m.Success ? System.Net.WebUtility.HtmlDecode(m.Groups[1].Value.Trim()) : null;
+            }
+            return Regex.Matches(xml, @"<TxInfAndSts>(.*?)</TxInfAndSts>", RegexOptions.Singleline).Cast<Match>()
+                .Select(m => m.Groups[1].Value)
+                .Select(part => new VopItemResult(Tag(part, "OrgnlEndToEndId"), Tag(part, "IBAN"), MatchOf(Tag(part, "TxSts")) ?? VopMatch.None,
+                    Tag(part, "AddtlInf")))
+                .ToList();
+        }
 
         /// <summary>The transaction status of a pain.002 with one transaction (TxInfAndSts/TxSts).</summary>
         private static string? StatusInReport(string? xml)

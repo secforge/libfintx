@@ -17,7 +17,7 @@ namespace libfintx.FinTS
     /// </summary>
     public static class HKIPZ
     {
-        private const string Pain001 = "urn:iso:std:iso:20022:tech:xsd:pain.001.001.03";
+        internal const string Pain001 = "urn:iso:std:iso:20022:tech:xsd:pain.001.001.03";
 
         /// <summary>A payee BIC: 8 or 11 characters (bank, country, location, branch); empty means IBAN only.</summary>
         private static readonly System.Text.RegularExpressions.Regex Bic =
@@ -26,6 +26,9 @@ namespace libfintx.FinTS
         /// <summary>An IBAN: country, check digits, 11 to 30 letters or digits (the checksum is checked separately).</summary>
         private static readonly System.Text.RegularExpressions.Regex Iban =
             new System.Text.RegularExpressions.Regex(@"\A[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\z");
+
+        /// <summary>A payee BIC as the pain.001 takes it, or empty (IBAN only).</summary>
+        public static bool IsValidBic(string? bic) => string.IsNullOrEmpty(bic) || Bic.IsMatch(bic);
 
         /// <summary>A well-formed IBAN with a correct mod-97 checksum.</summary>
         public static bool IsValidIban(string? iban)
@@ -157,7 +160,7 @@ namespace libfintx.FinTS
             return await SendAsync(client, BuildPoll(client, reportDescriptor, pollingId));
         }
 
-        private static async Task<string> SendAsync(FinTsClient client, string segments)
+        internal static async Task<string> SendAsync(FinTsClient client, string segments)
         {
             var message = FinTSMessage.Create(client, client.HNHBS, client.HNHBK, segments, client.HIRMS);
             var response = await FinTSMessage.Send(client, message);
