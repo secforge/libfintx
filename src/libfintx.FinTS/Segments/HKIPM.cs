@@ -13,10 +13,11 @@ using Microsoft.Extensions.Logging;
 namespace libfintx.FinTS
 {
     /// <summary>
-    /// SEPA collective instant transfer (HKIPM v1) with the payee name check: the layout of the collective transfer HKCCM — debtor
-    /// account, sum field (the Kreissparkasse's HIIPMS "1000:J" requires it), single booking wanted (empty: the bank's default),
-    /// pain descriptor, pain.001 of several credit transfers as binary element; HKVPP or HKVPA goes in front, HKTAN (process 4)
-    /// behind, as for HKIPZ. One TAN authorises every item.
+    /// SEPA collective instant transfer (HKIPM v1, C.10.3.5) with the payee name check: debtor account, sum field (the
+    /// Kreissparkasse's HIIPMS "1000:J" requires it), pain descriptor, pain.001 of several credit transfers as binary element —
+    /// unlike HKCCM no "single booking wanted" field: with it the Kreissparkasse refused the first real order (9110 "Unbekannter
+    /// Aufbau", 9160 "Pflichtfeld nicht gefunden", 2026-12-11). HKVPP or HKVPA goes in front, HKTAN (process 4) behind, as for
+    /// HKIPZ. One TAN authorises every item.
     /// </summary>
     public static class HKIPM
     {
@@ -66,7 +67,7 @@ namespace libfintx.FinTS
             segments.Append(seg.toSEG(new SEG_DATA
             {
                 Header = "HKIPM", Num = client.SEGNUM, Version = 1, RefNum = 0,
-                RawData = $"{details.Iban}{DEG.Separator}{details.Bic}+{Sum(total)}:EUR++{Helper.EscapeEdifactString(HKIPZ.Pain001)}+@{xml.Length}@{xml}"
+                RawData = $"{details.Iban}{DEG.Separator}{details.Bic}+{Sum(total)}:EUR+{Helper.EscapeEdifactString(HKIPZ.Pain001)}+@{xml.Length}@{xml}"
             })).Append(seg.Terminator);
             var result = segments.ToString();
             if (client.BPD?.IsTANRequired("HKIPM") == true)

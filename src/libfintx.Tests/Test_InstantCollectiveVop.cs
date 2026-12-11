@@ -63,7 +63,7 @@ public class Test_InstantCollectiveVop
     }
 
     [Fact]
-    public void HKIPM_message_has_the_layout_of_HKCCM_with_the_sum()
+    public void HKIPM_message_has_account_sum_descriptor_and_pain()
     {
         var client = Client();
         var segments = HKIPM.Build(client, HKIPM.CreatePain(client, [Leon, Yassir]), 184.50m, VopStep.Check(Pain002));
@@ -71,8 +71,9 @@ public class Test_InstantCollectiveVop
         var list = Helper.SplitSegments(segments).ToList();
         Assert.Equal(3, list.Count);
         Assert.StartsWith("HKVPP:3:1+", list[0]);
-        // Account, sum field (HIIPMS "1000:J": required), single booking wanted (empty: default), descriptor, pain.
-        Assert.StartsWith("HKIPM:4:1+DE15594500101030227159:SALADE51HOM+184,50:EUR++urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@", list[1]);
+        // HKIPM v1 (C.10.3.5): account, sum field (HIIPMS "1000:J": required), descriptor, pain — no "single booking" field as in
+        // HKCCM: with it the Kreissparkasse refused the first real order (9110 "Unbekannter Aufbau", 9160, 2026-12-11).
+        Assert.StartsWith("HKIPM:4:1+DE15594500101030227159:SALADE51HOM+184,50:EUR+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@", list[1]);
         Assert.StartsWith("HKTAN:5:7+4+HKIPM", list[2]);
         var at = list[1].IndexOf("+@", StringComparison.Ordinal) + 2;
         var end = list[1].IndexOf('@', at);
