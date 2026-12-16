@@ -1,14 +1,65 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using libfintx.FinTS.Data;
 
 namespace libfintx.FinTS
 {
+    /// <summary>
+    /// What the status queries (HKIPS) after an accepted instant order found. Only <see cref="Executed"/> and <see cref="Failed"/> settle
+    /// the order; everything else leaves it as the order's own answer left it.
+    /// </summary>
+    public enum InstantStatus
+    {
+        /// <summary>The bank has not decided yet (3045, or no clear answer): ask again.</summary>
+        Pending,
+        /// <summary>The bank says executed (0020 without 3045, no error, no reason for non-execution).</summary>
+        Executed,
+        /// <summary>The bank says not executed: HIIPS carries a reason for non-execution (ccode).</summary>
+        Failed,
+        /// <summary>The status query itself failed (9xxx without a reason for non-execution, transport error): says nothing about the order.</summary>
+        QueryFailed,
+        /// <summary>The queries were stopped (the person closed the window) before the bank decided.</summary>
+        Cancelled
+    }
+
+    /// <summary>One status answer (HIIPS, CR0482): how it is read, and what the bank said.</summary>
+    public sealed class InstantStatusAnswer
+    {
+        public InstantStatus Status { get; }
+        /// <summary>HIIPS "orderstatus" (code 1–9), as the bank sent it; not interpreted.</summary>
+        public string? OrderStatus { get; }
+        /// <summary>HIIPS "ccode": the reason for non-execution (code 1–4), when the order was not executed.</summary>
+        public string? CancellationCode { get; }
+        /// <summary>The bank's return codes and texts of the answer, or the error.</summary>
+        public string Message { get; }
+
+        public InstantStatusAnswer(InstantStatus status, string? orderStatus, string? cancellationCode, string message)
+        {
+            Status = status;
+            OrderStatus = orderStatus;
+            CancellationCode = cancellationCode;
+            Message = message;
+        }
+    }
+
+    /// <summary>How an instant order's status is watched after the bank accepted it.</summary>
+    public sealed class InstantStatusWatch
+    {
+        /// <summary>The bank accepted the order and gave its identification: called once, before the first status query.</summary>
+        public Func<string, Task>? Accepted { get; set; }
+        /// <summary>Called before each status query with its number (1, 2, …).</summary>
+        public Func<int, Task>? Querying { get; set; }
+        /// <summary>Stops the queries (the person closed the window): the order stays as its own answer left it.</summary>
+        public CancellationToken Cancellation { get; set; }
+    }
+
     /// <summary>Outcome of an instant transfer: the bank's answer, the name check (if any), and how it ended.</summary>
     public sealed class InstantTransferOutcome
     {
+        /// <summary>The order's own answer (after the TAN); a status query never replaces it.</summary>
         public HBCIDialogResult Result { get; }
         public VopResult? Verification { get; }
         /// <summary>The person declined after seeing the name check; no order was authorised.</summary>
@@ -17,11 +68,20 @@ namespace libfintx.FinTS
         public bool ExecutedWithoutTan { get; }
         /// <summary>The name check did not finish (no VOP-ID after polling): nothing was authorised.</summary>
         public bool VerificationIncomplete { get; }
-        /// <summary>The bank's order identification (HIIPZ): the order was accepted for execution.</summary>
+        /// <summary>The bank's order identification (HIIPZ or HIIPM): the order was accepted for execution.</summary>
         public string? OrderId { get; }
+        /// <summary>What the status queries found; null when none was sent (the order's answer was final, or no order id).</summary>
+        public InstantStatusAnswer? Status { get; }
+        /// <summary>How many status queries (HKIPS) were sent.</summary>
+        public int StatusQueries { get; }
+        /// <summary>The last status answer, if one came.</summary>
+        public HBCIDialogResult? StatusResult { get; }
+        /// <summary>The status query itself failed: nothing is known beyond the order's own answer.</summary>
+        public bool StatusQueryFailed => Status?.Status == InstantStatus.QueryFailed;
 
         public InstantTransferOutcome(HBCIDialogResult result, VopResult? verification, bool declined,
-            bool executedWithoutTan = false, bool verificationIncomplete = false, string? orderId = null)
+            bool executedWithoutTan = false, bool verificationIncomplete = false, string? orderId = null,
+            InstantStatusAnswer? status = null, int statusQueries = 0, HBCIDialogResult? statusResult = null)
         {
             OrderId = orderId ?? FinTsClient.InstantOrderId(result.RawData);
             Result = result;
@@ -29,6 +89,9 @@ namespace libfintx.FinTS
             Declined = declined;
             ExecutedWithoutTan = executedWithoutTan;
             VerificationIncomplete = verificationIncomplete;
+            Status = status;
+            StatusQueries = statusQueries;
+            StatusResult = statusResult;
         }
     }
 
@@ -66,7 +129,7 @@ namespace libfintx.FinTS
         /// </summary>
         public async Task<InstantTransferOutcome> InstantTransfer(TANDialog tanDialog,
             Func<VopResult, bool, Task<bool>> onVerification, string receiverName, string receiverIban, string receiverBic,
-            decimal amount, string purpose, string hirms)
+            decimal amount, string purpose, string hirms, InstantStatusWatch? watch = null)
         {
             InstantOrderSubmitted = false;
             var result = await InitializeConnection();
@@ -82,17 +145,18 @@ namespace libfintx.FinTS
 
             // One pain.001 for the whole conversation: the confirmation must resend exactly the checked order.
             var xml = HKIPZ.CreatePain(this, receiverName, receiverIban, receiverBic, amount, purpose);
-            return await InstantOrder(tanDialog, onVerification, "HKIPZ", vop => HKIPZ.Init_HKIPZ(this, xml, vop), queryStatus: true);
+            return await InstantOrder(tanDialog, onVerification, "HKIPZ", vop => HKIPZ.Init_HKIPZ(this, xml, vop), watch);
         }
 
         /// <summary>
         /// SEPA collective instant transfer (HKIPM): the flow of <see cref="InstantTransfer"/> — one name check for all
         /// <paramref name="items"/> (each item's result in <see cref="VopResult.Items"/>), consent when the bank asks for it,
-        /// one TAN. Without a status query: the collective order's identification is not read (the debit comes with the sync).
+        /// one TAN, then status queries for the order identification of HIIPM as for a single transfer (Steffen, 2026-12-16: an 8-payee
+        /// salary collective ended "unknown" with only 0010 although the bank had returned HIIPM with an identification).
         /// </summary>
         public async Task<InstantTransferOutcome> InstantCollectiveTransfer(TANDialog tanDialog,
             Func<VopResult, bool, Task<bool>> onVerification, System.Collections.Generic.IReadOnlyList<libfintx.Sepa.CollectiveItem> items,
-            string hirms)
+            string hirms, InstantStatusWatch? watch = null)
         {
             InstantOrderSubmitted = false;
             var result = await InitializeConnection();
@@ -108,12 +172,12 @@ namespace libfintx.FinTS
 
             var xml = HKIPM.CreatePain(this, items);
             var total = items.Sum(i => i.Amount);
-            return await InstantOrder(tanDialog, onVerification, "HKIPM", vop => HKIPM.Init_HKIPM(this, xml, total, vop), queryStatus: false);
+            return await InstantOrder(tanDialog, onVerification, "HKIPM", vop => HKIPM.Init_HKIPM(this, xml, total, vop), watch);
         }
 
-        /// <summary>The name check, consent, TAN and (for HKIPZ) status queries of an instant order, after the dialog is open.</summary>
+        /// <summary>The name check, consent, TAN and status queries of an instant order, after the dialog is open.</summary>
         private async Task<InstantTransferOutcome> InstantOrder(TANDialog tanDialog, Func<VopResult, bool, Task<bool>> onVerification,
-            string order, Func<VopStep, Task<string>> send, bool queryStatus)
+            string order, Func<VopStep, Task<string>> send, InstantStatusWatch? watch)
         {
             var parameters = VopParameters.FromBpd(BPD?.Raw);
             var check = parameters != null && parameters.Requires(order) ? VopStep.Check(parameters.ReportDescriptor) : VopStep.None;
@@ -166,20 +230,132 @@ namespace libfintx.FinTS
 
             result = await ProcessSCA(result, tanDialog);
 
-            // Accepted but not confirmed as executed (0010, or 3045): ask for the status until the bank says executed or
-            // failed — an instant transfer settles within seconds. HKIPS needs no TAN; it only reads.
+            // Accepted but not confirmed as executed (0010, or 3045): ask for the status (HKIPS: no TAN, read only) until the bank says
+            // executed or failed, or the person stops it — without a count limit (Steffen, 2026-12-16: "unendlich lange, bis erledigt
+            // oder der Benutzer abbricht"). hbci4java (GVInstUebSEPAStatus) sends the same query and reads orderid, orderstatus, ccode.
             var orderId = InstantOrderId(result.RawData);
-            for (var queries = 0; queryStatus && orderId != null && !result.HasError && !InstantStatusFinal(result) && queries < MaxStatusQueries; queries++)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(2));
-                var status = await HKIPZ.Init_HKIPS(this, orderId);
-                result = new HBCIDialogResult(Parse_BankCode(status), status);
-            }
-            return new InstantTransferOutcome(result, verification, false, orderId: orderId);
+            if (orderId == null || result.HasError || InstantStatusFinal(result))
+                return new InstantTransferOutcome(result, verification, false, orderId: orderId);
+            if (watch?.Accepted != null)
+                await watch.Accepted(orderId);
+            var (status, queries, statusResult) = await PollInstantStatus(orderId, watch, immediately: false);
+            return new InstantTransferOutcome(result, verification, false, orderId: orderId, status: status, statusQueries: queries,
+                statusResult: statusResult);
         }
 
-        /// <summary>Most status queries (HKIPS) after an accepted instant transfer, two seconds apart.</summary>
-        private const int MaxStatusQueries = 5;
+        /// <summary>
+        /// The status of an instant order the bank accepted earlier ("Status abfragen"): a dialog of its own, then HKIPS for
+        /// <paramref name="orderId"/> as after the order — never a TAN (a dialog opening that asks for one ends here), never the order again.
+        /// The ordering account comes from the connection details (IBAN, BIC).
+        /// </summary>
+        public async Task<InstantTransferOutcome> InstantTransferStatus(string orderId, InstantStatusWatch? watch = null)
+        {
+            var result = await InitializeConnection();
+            if (result.HasError || !result.IsSuccess)
+                return new InstantTransferOutcome(result, null, false, orderId: orderId,
+                    status: new InstantStatusAnswer(InstantStatus.QueryFailed, null, null, Describe(result)));
+            if (result.IsSCARequired)
+                return new InstantTransferOutcome(result, null, false, orderId: orderId,
+                    status: new InstantStatusAnswer(InstantStatus.QueryFailed, null, null,
+                        "Die Bank verlangt für die Anmeldung eine TAN; die Statusabfrage fragt nie nach einer TAN."));
+            var (status, queries, statusResult) = await PollInstantStatus(orderId, watch, immediately: true);
+            return new InstantTransferOutcome(result, null, false, orderId: orderId, status: status, statusQueries: queries,
+                statusResult: statusResult);
+        }
+
+        /// <summary>
+        /// HKIPS until the answer settles the order (<see cref="ClassifyInstantStatus"/>), the query fails, or the watch is cancelled:
+        /// waits <see cref="InstantStatusDelay"/> before each query (<paramref name="immediately"/>: not before the first).
+        /// </summary>
+        private async Task<(InstantStatusAnswer Status, int Queries, HBCIDialogResult? Last)> PollInstantStatus(string orderId,
+            InstantStatusWatch? watch, bool immediately)
+        {
+            var cancel = watch?.Cancellation ?? CancellationToken.None;
+            HBCIDialogResult? last = null;
+            var lastPending = "";
+            for (var query = 1; ; query++)
+            {
+                try
+                {
+                    if (!immediately || query > 1)
+                        await Task.Delay(InstantStatusDelay(query), cancel);
+                    if (watch?.Querying != null)
+                        await watch.Querying(query);
+                }
+                catch (OperationCanceledException)
+                {
+                    return (new InstantStatusAnswer(InstantStatus.Cancelled, null, null, lastPending), query - 1, last);
+                }
+                if (cancel.IsCancellationRequested)
+                    return (new InstantStatusAnswer(InstantStatus.Cancelled, null, null, lastPending), query - 1, last);
+
+                string raw;
+                try
+                {
+                    raw = await HKIPZ.Init_HKIPS(this, orderId);
+                }
+                catch (Exception e)
+                {
+                    // A query that did not get through says nothing about the order: never failed because of it.
+                    return (new InstantStatusAnswer(InstantStatus.QueryFailed, null, null, e.Message), query, last);
+                }
+                last = new HBCIDialogResult(Parse_BankCode(raw), raw);
+                var answer = ClassifyInstantStatus(last);
+                if (answer.Status != InstantStatus.Pending)
+                    return (answer, query, last);
+                lastPending = answer.Message;
+            }
+        }
+
+        /// <summary>
+        /// The wait before status query <paramref name="query"/> (1, 2, …): 2, 4, 8, 15 seconds, then every 30 seconds without end.
+        /// </summary>
+        public static TimeSpan InstantStatusDelay(int query) => TimeSpan.FromSeconds(query switch
+        {
+            <= 1 => 2,
+            2 => 4,
+            3 => 8,
+            4 => 15,
+            _ => 30
+        });
+
+        /// <summary>
+        /// How a status answer (HKIPS → HIIPS) is read. Money safety: only a clear answer settles the order —
+        /// a reason for non-execution in HIIPS (ccode) means failed; 0020 without 3045 and without an error means executed;
+        /// 3045 (or no decision) means ask again. An error answer without a reason (9xxx: the bank does not accept the id for HKIPS,
+        /// the dialog ended …) is a failed QUERY, never a failed order.
+        /// </summary>
+        public static InstantStatusAnswer ClassifyInstantStatus(HBCIDialogResult answer)
+        {
+            var (orderStatus, ccode) = InstantStatusSegment(answer.RawData);
+            var codes = answer.Messages.Select(m => m.Code).ToList();
+            var message = Describe(answer);
+            if (!string.IsNullOrEmpty(ccode))
+                return new InstantStatusAnswer(InstantStatus.Failed, orderStatus, ccode, message);
+            if (codes.Any(c => c.StartsWith("9", StringComparison.Ordinal)))
+                return new InstantStatusAnswer(InstantStatus.QueryFailed, orderStatus, null, message);
+            if (codes.Contains("3045"))
+                return new InstantStatusAnswer(InstantStatus.Pending, orderStatus, null, message);
+            return new InstantStatusAnswer(codes.Contains("0020") ? InstantStatus.Executed : InstantStatus.Pending, orderStatus, null, message);
+        }
+
+        /// <summary>
+        /// HIIPS v1 as hbci4java's InstUebSEPAStatusRes1 defines it: account (IBAN:BIC), pain descriptor, pain (binary), order id,
+        /// ccode (reason for non-execution, 1–4), orderstatus (1–9). Returns orderstatus and ccode, null where absent.
+        /// </summary>
+        public static (string? OrderStatus, string? CancellationCode) InstantStatusSegment(string? message)
+        {
+            if (string.IsNullOrEmpty(message))
+                return (null, null);
+            var segment = Data.FinTsTokens.Parse(message).FirstOrDefault(s => s.Count > 0 && s[0].Count > 0 && s[0][0] == "HIIPS");
+            if (segment == null)
+                return (null, null);
+            string? At(int i) => segment.Count > i && segment[i].Count > 0 && !string.IsNullOrWhiteSpace(segment[i][0]) ? segment[i][0] : null;
+            return (At(6), At(5));
+        }
+
+        private static string Describe(HBCIDialogResult result) =>
+            string.Join(" | ", result.Messages.Select(m => $"{m.Code} {m.Message}".Trim()));
 
         /// <summary>Whether a bank answer settles an instant transfer: executed (0020) or an error; 3045 means ask again.</summary>
         public static bool InstantStatusFinal(HBCIDialogResult result)
@@ -188,12 +364,15 @@ namespace libfintx.FinTS
             return !codes.Contains("3045") && (codes.Contains("0020") || codes.Any(c => c.StartsWith("9", StringComparison.Ordinal)));
         }
 
-        /// <summary>The order identification of an accepted instant transfer (HIIPZ, first data element), or null.</summary>
+        /// <summary>
+        /// The order identification of an accepted instant order — HIIPZ (single) or HIIPM (collective), first data element — or null.
+        /// </summary>
         public static string? InstantOrderId(string? message)
         {
             if (string.IsNullOrEmpty(message))
                 return null;
-            var segment = Data.FinTsTokens.Parse(message).FirstOrDefault(s => s.Count > 1 && s[0].Count > 0 && s[0][0] == "HIIPZ");
+            var segment = Data.FinTsTokens.Parse(message)
+                .FirstOrDefault(s => s.Count > 1 && s[0].Count > 0 && s[0][0] is "HIIPZ" or "HIIPM");
             var id = segment?[1].FirstOrDefault();
             return string.IsNullOrWhiteSpace(id) ? null : id;
         }

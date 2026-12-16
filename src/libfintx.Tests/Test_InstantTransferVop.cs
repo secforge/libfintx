@@ -352,6 +352,94 @@ public class Test_InstantTransferVop
     }
 
     [Fact]
+    public void Order_identification_is_read_from_HIIPM()
+    {
+        // Kreissparkasse, 2026-12-16, answer to the TAN of an 8-payee salary collective (HKIPM): only 0010, but HIIPM with the id.
+        const string answer = "HIRMG:3:2+0010::Nachricht entgegengenommen.'HIRMS:4:2:3+0010::Der Auftrag wurde entgegengenommen.'"
+            + "HITAN:5:6:3+2++7187-12-16-19.01.28.950486'HIIPM:6:1:3+7187-12-16-19.01.28.950486'";
+
+        Assert.Equal("7187-12-16-19.01.28.950486", FinTsClient.InstantOrderId(answer));
+    }
+
+    [Fact]
+    public void Status_queries_back_off_to_every_30_seconds_without_end()
+    {
+        var waits = Enumerable.Range(1, 8).Select(q => FinTsClient.InstantStatusDelay(q).TotalSeconds).ToArray();
+
+        Assert.Equal(new[] { 2.0, 4, 8, 15, 30, 30, 30, 30 }, waits);
+        Assert.Equal(30, FinTsClient.InstantStatusDelay(10_000).TotalSeconds);
+    }
+
+    private static HBCIDialogResult StatusAnswer(string raw) =>
+        new HBCIDialogResult(Helper.SplitSegments(raw).Where(s => s.StartsWith("HIRMS", StringComparison.Ordinal) || s.StartsWith("HIRMG", StringComparison.Ordinal))
+            .SelectMany(s => s.Split('+').Skip(1)).Select(e => e.Split(':')).Select(p => new HBCIBankMessage(p[0], p.Length > 2 ? p[2] : "")), raw);
+
+    // HIIPS v1 (hbci4java InstUebSEPAStatusRes1): account, pain descriptor, pain (binary), order id, ccode, orderstatus.
+    private const string Pain = "<Document/>";
+    private static string Hiips(string ccode, string orderStatus) =>
+        "HIIPS:5:1:3+DE15594500101030227159:SALADE51HOM+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03"
+        + $"+@{Pain.Length}@{Pain}+7187-12-16-19.01.28.950486+{ccode}+{orderStatus}'";
+
+    [Fact]
+    public void Status_answer_fields_are_read_from_HIIPS()
+    {
+        Assert.Equal(("7", (string?) "2"), FinTsClient.InstantStatusSegment(Hiips("2", "7")));
+        Assert.Equal(("5", (string?) null), FinTsClient.InstantStatusSegment(Hiips("", "5")));
+        Assert.Equal(((string?) null, (string?) null), FinTsClient.InstantStatusSegment("HIRMG:3:2+0010::ok'"));
+    }
+
+    [Fact]
+    public void Status_answer_executed_settles_the_order()
+    {
+        var answer = StatusAnswer("HIRMG:3:2+0010::Nachricht entgegengenommen.'HIRMS:4:2:3+0020::Auftrag ausgeführt.'" + Hiips("", "5"));
+
+        var status = FinTsClient.ClassifyInstantStatus(answer);
+
+        Assert.Equal(InstantStatus.Executed, status.Status);
+        Assert.Equal("5", status.OrderStatus);
+    }
+
+    [Fact]
+    public void Status_answer_3045_asks_again()
+    {
+        var answer = StatusAnswer("HIRMG:3:2+0010::Nachricht entgegengenommen.'HIRMS:4:2:3+0020::Ok.+3045::Statusabfrage HKIPS veranlassen.'"
+            + Hiips("", "3"));
+
+        Assert.Equal(InstantStatus.Pending, FinTsClient.ClassifyInstantStatus(answer).Status);
+        Assert.Equal(InstantStatus.Pending, FinTsClient.ClassifyInstantStatus(Answer("0010")).Status);
+    }
+
+    [Fact]
+    public void Status_answer_with_a_reason_for_non_execution_fails_the_order()
+    {
+        var answer = StatusAnswer("HIRMG:3:2+0010::Nachricht entgegengenommen.'HIRMS:4:2:3+0020::Ok.'" + Hiips("2", "7"));
+
+        var status = FinTsClient.ClassifyInstantStatus(answer);
+
+        Assert.Equal(InstantStatus.Failed, status.Status);
+        Assert.Equal("2", status.CancellationCode);
+    }
+
+    [Theory]
+    [InlineData("9210")]   // the bank does not accept the id for HKIPS
+    [InlineData("9800")]   // dialog ended
+    [InlineData("9050")]
+    public void An_error_answer_to_the_status_query_never_fails_the_order(string code)
+    {
+        var status = FinTsClient.ClassifyInstantStatus(Answer("0010", code));
+
+        Assert.Equal(InstantStatus.QueryFailed, status.Status);
+        Assert.Null(status.CancellationCode);
+        Assert.False(status.Status is InstantStatus.Failed or InstantStatus.Executed);
+    }
+
+    [Fact]
+    public void An_error_answer_together_with_0020_is_still_only_a_failed_query()
+    {
+        Assert.Equal(InstantStatus.QueryFailed, FinTsClient.ClassifyInstantStatus(Answer("0020", "9010")).Status);
+    }
+
+    [Fact]
     public void Status_query_sends_account_pain_format_and_order_id()
     {
         var segments = HKIPZ.BuildStatusQuery(Client(), "SALADE51HOM-M1234:5+6'7");
