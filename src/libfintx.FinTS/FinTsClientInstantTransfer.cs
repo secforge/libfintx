@@ -3,6 +3,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using libfintx.FinTS.Data;
 
 namespace libfintx.FinTS
@@ -265,12 +266,15 @@ namespace libfintx.FinTS
 
         /// <summary>
         /// HKIPS until the answer settles the order (<see cref="ClassifyInstantStatus"/>), the query fails, or the watch is cancelled:
-        /// waits <see cref="InstantStatusDelay"/> before each query (<paramref name="immediately"/>: not before the first).
+        /// waits <see cref="InstantStatusDelay(int, TimeSpan)"/> before each query (<paramref name="immediately"/>: not before the
+        /// first), never less than the bank's minimum wait from HIIPSS.
         /// </summary>
         private async Task<(InstantStatusAnswer Status, int Queries, HBCIDialogResult? Last)> PollInstantStatus(string orderId,
             InstantStatusWatch? watch, bool immediately)
         {
             var cancel = watch?.Cancellation ?? CancellationToken.None;
+            var minWait = InstantStatusMinWait(BPD?.Raw);
+            Logger.LogInformation("HKIPS: minimum wait between status queries {MinWait} s (HIIPSS)", minWait.TotalSeconds);
             HBCIDialogResult? last = null;
             var lastPending = "";
             for (var query = 1; ; query++)
@@ -278,7 +282,7 @@ namespace libfintx.FinTS
                 try
                 {
                     if (!immediately || query > 1)
-                        await Task.Delay(InstantStatusDelay(query), cancel);
+                        await Task.Delay(InstantStatusDelay(query, minWait), cancel);
                     if (watch?.Querying != null)
                         await watch.Querying(query);
                 }
@@ -301,6 +305,9 @@ namespace libfintx.FinTS
                 }
                 last = new HBCIDialogResult(Parse_BankCode(raw), raw);
                 var answer = ClassifyInstantStatus(last);
+                // orderstatus is not interpreted yet: logged so its meaning can be read from real answers (no secret in it).
+                Logger.LogInformation("HIIPS {Query}: orderstatus {OrderStatus}, ccode {CancellationCode} -> {Status}", query,
+                    answer.OrderStatus ?? "-", answer.CancellationCode ?? "-", answer.Status);
                 if (answer.Status != InstantStatus.Pending)
                     return (answer, query, last);
                 lastPending = answer.Message;
@@ -318,6 +325,37 @@ namespace libfintx.FinTS
             4 => 15,
             _ => 30
         });
+
+        /// <summary>
+        /// The wait before status query <paramref name="query"/>: <see cref="InstantStatusDelay(int)"/>, but never less than the
+        /// bank's minimum wait between queries (<see cref="InstantStatusMinWait"/>).
+        /// </summary>
+        public static TimeSpan InstantStatusDelay(int query, TimeSpan minWait)
+        {
+            var delay = InstantStatusDelay(query);
+            return delay < minWait ? minWait : delay;
+        }
+
+        /// <summary>The minimum wait when the BPD carry no HIIPSS (or no readable value): 10 seconds.</summary>
+        public static readonly TimeSpan DefaultInstantStatusMinWait = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// The bank's minimum wait between HKIPS queries from the raw BPD: HIIPSS v1 as hbci4java's InstUebSEPAStatusPar1 defines it —
+        /// max orders, min signatures, security class, then ParInstUebSEPAStatus with minwait (Num, 2 digits, seconds) first and the
+        /// supported pain formats. The Kreissparkasse sends <c>HIIPSS:23:1:4+1+1+0+10:urn…</c>: 10 s. Several HIIPSS: the largest;
+        /// none or unreadable: <see cref="DefaultInstantStatusMinWait"/>.
+        /// </summary>
+        public static TimeSpan InstantStatusMinWait(string? rawBpd)
+        {
+            if (string.IsNullOrEmpty(rawBpd))
+                return DefaultInstantStatusMinWait;
+            var waits = Data.FinTsTokens.Parse(rawBpd)
+                .Where(s => s.Count > 4 && s[0].Count > 0 && s[0][0] == "HIIPSS" && s[4].Count > 0)
+                .Select(s => int.TryParse(s[4][0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                    out var seconds) ? seconds : (int?) null)
+                .Where(w => w != null).Select(w => w!.Value).ToList();
+            return waits.Count == 0 ? DefaultInstantStatusMinWait : TimeSpan.FromSeconds(waits.Max());
+        }
 
         /// <summary>
         /// How a status answer (HKIPS → HIIPS) is read. Money safety: only a clear answer settles the order —

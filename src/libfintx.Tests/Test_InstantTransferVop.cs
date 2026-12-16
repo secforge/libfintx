@@ -370,6 +370,39 @@ public class Test_InstantTransferVop
         Assert.Equal(30, FinTsClient.InstantStatusDelay(10_000).TotalSeconds);
     }
 
+    // Kreissparkasse BPD, 2026-12-16 (hbci4java InstUebSEPAStatusPar1: max orders, min signatures, security class, ParInstUebSEPAStatus
+    // with minwait first, then the pain formats).
+    private const string Hiipss =
+        "HIIPSS:23:1:4+1+1+0+10:urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03:urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.09'";
+
+    [Fact]
+    public void Minimum_wait_between_status_queries_is_read_from_HIIPSS()
+    {
+        Assert.Equal(10, FinTsClient.InstantStatusMinWait(Hipins + Hiipss + Hivpps).TotalSeconds);
+        Assert.Equal(25, FinTsClient.InstantStatusMinWait(Hiipss.Replace("+0+10:", "+0+25:", StringComparison.Ordinal)).TotalSeconds);
+        Assert.Equal(0, FinTsClient.InstantStatusMinWait("HIIPSS:23:1:4+1+1+0+0'").TotalSeconds);
+    }
+
+    [Fact]
+    public void Without_a_readable_HIIPSS_the_minimum_wait_is_10_seconds()
+    {
+        Assert.Equal(10, FinTsClient.InstantStatusMinWait(null).TotalSeconds);
+        Assert.Equal(10, FinTsClient.InstantStatusMinWait(Hipins + Hivpps).TotalSeconds);
+        Assert.Equal(10, FinTsClient.InstantStatusMinWait("HIIPSS:23:1:4+1+1+0+x:urn'").TotalSeconds);
+        Assert.Equal(10, FinTsClient.InstantStatusMinWait("HIIPSS:23:1:4+1+1+0'").TotalSeconds);
+    }
+
+    [Fact]
+    public void Status_queries_never_come_sooner_than_the_banks_minimum_wait()
+    {
+        var minWait = FinTsClient.InstantStatusMinWait(Hiipss);
+        var waits = Enumerable.Range(1, 6).Select(q => FinTsClient.InstantStatusDelay(q, minWait).TotalSeconds).ToArray();
+
+        Assert.Equal(new[] { 10.0, 10, 10, 15, 30, 30 }, waits);
+        Assert.Equal(new[] { 2.0, 4, 8, 15, 30 },
+            Enumerable.Range(1, 5).Select(q => FinTsClient.InstantStatusDelay(q, TimeSpan.Zero).TotalSeconds).ToArray());
+    }
+
     private static HBCIDialogResult StatusAnswer(string raw) =>
         new HBCIDialogResult(Helper.SplitSegments(raw).Where(s => s.StartsWith("HIRMS", StringComparison.Ordinal) || s.StartsWith("HIRMG", StringComparison.Ordinal))
             .SelectMany(s => s.Split('+').Skip(1)).Select(e => e.Split(':')).Select(p => new HBCIBankMessage(p[0], p.Length > 2 ? p[2] : "")), raw);
