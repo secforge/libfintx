@@ -45,8 +45,12 @@ namespace libfintx.FinTS
         /// <summary>Set once a message carrying the order (HKIPZ) has been handed over: from then on it may be executed.</summary>
         public bool InstantOrderSubmitted { get; internal set; }
 
-        /// <summary>Most HKVPP polls for one result; the bank tells how long to wait in between.</summary>
-        private const int MaxVopPolls = 20;
+        /// <summary>
+        /// How long to poll (HKVPP) for one name check result; the bank tells how long to wait in between. hbci4java (GVVoP) polls
+        /// without limit; a collective of 8 payees at the Kreissparkasse was still "3093 Namensabgleich ist noch in Bearbeitung"
+        /// after 20 polls in one minute (2026-12-16), so the limit is time, generous but finite.
+        /// </summary>
+        private static readonly TimeSpan MaxVopPolling = TimeSpan.FromMinutes(5);
 
         /// <summary>
         /// SEPA instant transfer (HKIPZ) with the payee name check where the bank requires it (HIVPPS):
@@ -127,8 +131,8 @@ namespace libfintx.FinTS
             {
                 verification = first;
                 var polled = false;
-                var polls = 0;
-                while (verification.VopId == null && verification.PollingId != null && polls++ < MaxVopPolls)
+                var pollingUntil = DateTime.UtcNow + MaxVopPolling;
+                while (verification.VopId == null && verification.PollingId != null && DateTime.UtcNow < pollingUntil)
                 {
                     polled = true;
                     await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, verification.WaitSeconds ?? 2)));
